@@ -49,7 +49,10 @@ async function settleAnimations(page: Page): Promise<void> {
       return timing !== undefined && timing.iterations !== Number.POSITIVE_INFINITY;
     });
     if (finite.length > 0) {
-      await Promise.all(finite.map((anim) => anim.finished.catch(() => {})));
+      await Promise.race([
+        Promise.all(finite.map((anim) => anim.finished.catch(() => {}))),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ]);
     }
     await new Promise((resolve) => setTimeout(resolve, 160));
   });

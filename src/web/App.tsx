@@ -151,8 +151,7 @@ export function App() {
         : view.response.generatedAt;
     if (lastAnnouncedRef.current === key) return;
     lastAnnouncedRef.current = key;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    resultsRef.current?.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
+    resultsRef.current?.scrollIntoView({ block: "start", behavior: "auto" });
     document
       .getElementById(view.status === "error" ? "error-heading" : "verdict-heading")
       ?.focus({ preventScroll: true });
