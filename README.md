@@ -28,8 +28,8 @@ A solo side project forked from [`walk-wait/WalkWaitApp`](https://github.com/wal
 ## Planned Direction (Phase 2+ — Not Yet Implemented)
 
 - **Direct Agency GTFS-RT Feeds:** Direct TTC surface GTFS-RT bus-bunching/occupancy ingestion (`bustime.ttc.ca` / `gtfsrt.ttc.ca`, via scheduled Cron/KV or Workers Paid to respect Workers Free's 10 ms CPU ceiling), direct Metrolinx GO Transit Open Data (`api.openmetrolinx.com`), and direct YRT/VIVA GTFS-RT (`rtu.york.ca`).
-- **Additional Commute Factors:** Optional weather comfort adjustments and fare/parking cost comparisons.
-- **Optional Decision/Text Enhancements:** Benchmarking cached Gemini alert summaries or Jev by TypeSafe against the deterministic baseline via golden evals (no agentic loops on the hot path).
+- **Additional Commute Factors:** Automatic fare, parking-price and forecast feeds. The current planner accepts commuter-entered costs and weather preferences.
+- **Model evaluation:** Validate Jev against labeled TTC disruptions before allowing it to change the winning mode. A modeled alert probability is not a calibrated probability of an on-time trip.
 
 ---
 
@@ -42,7 +42,7 @@ A solo side project forked from [`walk-wait/WalkWaitApp`](https://github.com/wal
 bun install
 
 # 2. Configure local Worker environment (Demo Mode works out of the box with no API key)
-cp .dev.vars.example .dev.vars
+cp -n .dev.vars.example .dev.vars
 
 # 3. Start Cloudflare Worker (127.0.0.1:8787) + Vite dev server in parallel
 bun run dev
@@ -54,7 +54,26 @@ bun run dev
 - **Never commit `.env` or `.dev.vars`** (both are gitignored).
 - Rotate any credentials from the legacy tracked `.env`; removing the file does not remove it from Git history.
 - To enable **Live Mode** locally, set `WALK_OR_WAIT_DEMO_MODE=false` and add a scoped `GOOGLE_MAPS_API_KEY` (Routes API + Places API New enabled with daily GCP quota caps) inside `.dev.vars`.
-- In production/preview deployments, inject secrets only via Cloudflare Worker secrets (`wrangler secret put GOOGLE_MAPS_API_KEY`) or scoped GitHub Environment secrets.
+- Wrangler reads `.dev.vars`, **not** the tracked `.dev.vars.example`. Restart `bun run dev` after editing. `curl http://127.0.0.1:8787/api/health` must return `demoMode: false`; this confirms configuration only. Compare two GTA landmarks and check for Google Maps attribution and available route estimates. A provider failure never substitutes simulated results.
+- If your machine requires an outbound HTTPS proxy and local Wrangler cannot reach Maps, stop the dev server and run `bun run dev:proxy`. This serves the same Hono API on loopback with Bun's proxy-aware fetch, alongside Vite. It requires `.dev.vars` and does not change production or preview behavior.
+- **Departure and trip preferences:** choose leave-now or a future offset, parking time, comfortable walk, and whether to include driving. Enter CAD fares and driving costs plus minutes you would spend to save a dollar. The weather setting weights walking minutes (including transit access) by 1.5× or 2×; it is a user preference, not a forecast. Cost and comfort affect ranking only. Driving totals and arrival times include parking once. Provider boarding times are itinerary departures, not confirmed live vehicle positions. Each live mode links to its route in Google Maps.
+- **Optional Jev integration:** set the server-only `TYPESAFE_API_KEY` in `.dev.vars` (or a Worker secret). In live mode the Worker sends only matched public TTC alert headlines to [TypeSafe System One](https://docs.typesafe.ai/primitives/noul), never locations or fares. A disruption probability of 85% or higher flags uncertain conditions without changing ETAs or mode rankings. Stale/missing TTC alerts reduce confidence for TTC itineraries without calling Jev. Missing keys, a 400 ms timeout, or invalid results leave deterministic scoring in place. No paid model calls in demo mode.
+
+### Enable live routing and Jev on Cloudflare Workers
+
+After merging, check out the merged revision, install dependencies, and build the web assets. In the Cloudflare account that owns `walk-or-wait`, configure these **production Worker secrets** at the interactive prompts. The binding names are case-sensitive. Do not put the values in `wrangler.jsonc`, the client, or a shell command.
+
+```bash
+bun install --frozen-lockfile
+bun run build
+bunx wrangler secret put GOOGLE_MAPS_API_KEY --env=""
+bunx wrangler secret put TYPESAFE_API_KEY --env=""
+bunx wrangler deploy --env=""
+```
+
+If the Worker does not exist yet, Wrangler may prompt to create it. GitHub secrets and local `.dev.vars` do **not** automatically become Worker bindings. Production defaults to `WALK_OR_WAIT_DEMO_MODE=false`; PR previews intentionally remain simulated and do not need either key.
+
+Visit `/api/health` on the deployed URL. `mode: "live"` and `jev: "configured"` confirm the bindings are present, not that either provider accepted a request. Compare a TTC itinerary: `recommendation.alertJudgment.status: "assessed"` confirms a successful Jev call; `no_alert` means there was no matching alert, and `feed_degraded` means the feed was not fresh enough to assess. Neither is a key error. `unavailable` means the call did not produce a usable judgment; check TypeSafe billing/key status and retry on a fresh matched alert.
 
 ---
 

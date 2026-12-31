@@ -110,12 +110,15 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
     await page.getByTestId("quick-scenario-ttc-short").click();
     await expect(page.getByTestId("verdict-card")).toBeVisible();
     await expect(page.getByTestId("demo-mode-banner")).toBeVisible();
+    await expect(page.getByTestId("demo-mode-banner")).toContainText(
+      "Do not use them to plan a real trip",
+    );
     await expect(page.getByTestId("mode-card-walk")).toBeVisible();
     await expect(page.getByTestId("mode-card-transit")).toBeVisible();
     await expect(page.getByTestId("mode-card-drive")).toBeVisible();
 
     // Expand native <details> trip breakdown
-    const firstDetails = page.locator("details").first();
+    const firstDetails = page.getByTestId("mode-card-transit").locator("details");
     await firstDetails.locator("summary").click();
     await expect(firstDetails).toHaveAttribute("open", "");
 

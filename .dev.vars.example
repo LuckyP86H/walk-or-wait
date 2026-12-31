@@ -1,4 +1,7 @@
 # Copy to `.dev.vars` for local Cloudflare Worker development (`wrangler dev`).
 # Never commit `.dev.vars` or put real API keys in this template.
 GOOGLE_MAPS_API_KEY=
-WALK_OR_WAIT_DEMO_MODE=true
+# Without a Maps key the app always uses demo mode. Set true to force fixtures.
+WALK_OR_WAIT_DEMO_MODE=false
+# Optional: assess public, route-matched TTC alert headlines with Jev.
+TYPESAFE_API_KEY=

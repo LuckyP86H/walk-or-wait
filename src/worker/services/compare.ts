@@ -16,6 +16,7 @@ import {
   fetchGoogleRouteEstimate,
   GOOGLE_MAPS_ATTRIBUTION,
 } from "../providers/google-maps.ts";
+import { assessDisruption } from "../providers/jev.ts";
 import {
   fetchTtcAlerts,
   matchAlertsForTransitEstimate,
@@ -112,14 +113,7 @@ export async function executeCompare(
   const nowIso = now.toISOString();
   const includeDrive = request.preferences?.includeDrive !== false;
   const parkingBufferMinutes = request.preferences?.parkingBufferMinutes;
-  const maxComfortableWalkMinutes = request.preferences?.maxComfortableWalkMinutes;
-
-  const scoringOverrides = {
-    ...(parkingBufferMinutes !== undefined
-      ? { defaultParkingBufferMinutes: parkingBufferMinutes }
-      : {}),
-    ...(maxComfortableWalkMinutes !== undefined ? { maxComfortableWalkMinutes } : {}),
-  };
+  const departureTime = request.departureTime ?? nowIso;
 
   if (isDemoMode(env)) {
     const bundle = buildDemoCompareBundle({
@@ -130,13 +124,14 @@ export async function executeCompare(
       now,
     });
 
-    const recommendation = scoreAndRecommend(bundle.estimates, scoringOverrides);
+    const recommendation = scoreAndRecommend(bundle.estimates, request.preferences);
 
     return {
       ok: true,
       response: {
         requestId,
         generatedAt: nowIso,
+        departureTime,
         demoMode: true,
         origin: request.origin,
         destination: request.destination,
@@ -231,12 +226,15 @@ export async function executeCompare(
   const anyRouteSucceeded = walkResult.ok || transitResult.ok || Boolean(driveResult?.ok);
 
   if (!anyRouteSucceeded) {
+    const failures = [walkResult, transitResult, driveResult]
+      .map((result) => (result && !result.ok ? result.code : null))
+      .filter(Boolean);
     return {
       ok: false,
       status: 503,
       error: {
         code: "UPSTREAMS_UNAVAILABLE",
-        message: "Live travel providers are temporarily unavailable. Please try again shortly.",
+        message: `No live routes returned (${[...new Set(failures)].join(", ")}). No sample times have been substituted.`,
         retryable: true,
         requestId,
         retryAfterSec: 15,
@@ -338,13 +336,20 @@ export async function executeCompare(
     }
   }
 
-  const recommendation = scoreAndRecommend(estimates, scoringOverrides);
+  const degradedTtc =
+    transitEstimate.legs.some((leg) => leg.agency === "TTC") &&
+    (!alertsResult.ok || alertsResult.freshness.status !== "live");
+  const judgment = degradedTtc
+    ? { status: "feed_degraded" as const }
+    : await assessDisruption(matchedAlerts, env.TYPESAFE_API_KEY, fetchImpl);
+  const recommendation = scoreAndRecommend(estimates, request.preferences, judgment);
 
   return {
     ok: true,
     response: {
       requestId,
       generatedAt: nowIso,
+      departureTime,
       demoMode: false,
       origin: request.origin,
       destination: request.destination,

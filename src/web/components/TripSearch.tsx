@@ -2,6 +2,7 @@ import { ArrowUpDown, Loader2, LocateFixed, X } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
   useEffect,
   useId,
@@ -298,6 +299,7 @@ function PlaceCombobox({
 }
 
 interface TripSearchProps {
+  children: ReactNode;
   origin: FieldState;
   destination: FieldState;
   activeScenarioId: string | null;
@@ -319,6 +321,7 @@ interface TripSearchProps {
 }
 
 export function TripSearch({
+  children,
   origin,
   destination,
   activeScenarioId,
@@ -528,6 +531,7 @@ export function TripSearch({
           </p>
         </div>
 
+        {children}
         <button
           type="submit"
           disabled={isLoading}

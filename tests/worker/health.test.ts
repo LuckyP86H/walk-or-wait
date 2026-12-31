@@ -1,8 +1,26 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { ApiError } from "../../src/shared/types.ts";
+import { app } from "../../src/worker/index.ts";
 
 describe("Worker health & security headers (workerd)", () => {
+  it("reports Jev configuration without exposing the secret or calling the provider", async () => {
+    const key = "synthetic-secret-for-health-test";
+    for (const [demo, secret, expected] of [
+      ["false", key, "configured"],
+      ["false", "", "not_configured"],
+      ["true", key, "disabled_in_demo"],
+    ] as const) {
+      const res = await app.request(
+        "/api/health",
+        {},
+        { GOOGLE_MAPS_API_KEY: "test", WALK_OR_WAIT_DEMO_MODE: demo, TYPESAFE_API_KEY: secret },
+      );
+      const body = await res.text();
+      expect(JSON.parse(body).jev).toBe(expected);
+      expect(body).not.toContain(key);
+    }
+  });
   it("GET /api/health returns 200 OK with service metadata and security headers", async () => {
     const response = await SELF.fetch("https://local.test/api/health");
     expect(response.status).toBe(200);

@@ -244,7 +244,7 @@ export function buildDemoCompareBundle(params: {
       estimates.push({
         mode: "drive",
         status: "available",
-        doorToDoorMinutes: 14,
+        doorToDoorMinutes: 14 + parkingBuffer,
         distanceMeters: 1_450,
         freshness: demoFreshness(nowIso, 10),
         trafficDelayMinutes: 5,
@@ -319,7 +319,7 @@ export function buildDemoCompareBundle(params: {
       estimates.push({
         mode: "drive",
         status: "available",
-        doorToDoorMinutes: 18,
+        doorToDoorMinutes: 18 + parkingBuffer,
         distanceMeters: 2_100,
         freshness: demoFreshness(nowIso, 10),
         trafficDelayMinutes: 7,
@@ -393,7 +393,7 @@ export function buildDemoCompareBundle(params: {
       estimates.push({
         mode: "drive",
         status: "available",
-        doorToDoorMinutes: 42,
+        doorToDoorMinutes: 42 + parkingBuffer,
         distanceMeters: 27_800,
         freshness: demoFreshness(nowIso, 12),
         trafficDelayMinutes: 12,
@@ -476,7 +476,7 @@ export function buildDemoCompareBundle(params: {
       estimates.push({
         mode: "drive",
         status: "available",
-        doorToDoorMinutes: 22,
+        doorToDoorMinutes: 22 + parkingBuffer,
         distanceMeters: 12_400,
         freshness: demoFreshness(nowIso, 12),
         trafficDelayMinutes: 4,
@@ -565,7 +565,7 @@ export function buildDemoCompareBundle(params: {
       estimates.push({
         mode: "drive",
         status: "available",
-        doorToDoorMinutes: 13,
+        doorToDoorMinutes: 13 + parkingBuffer,
         distanceMeters: 1_400,
         freshness: demoFreshness(nowIso, 10),
         trafficDelayMinutes: 5,
@@ -651,7 +651,7 @@ export function buildDemoCompareBundle(params: {
     estimates.push({
       mode: "drive",
       status: "available",
-      doorToDoorMinutes: driveMinutes,
+      doorToDoorMinutes: driveMinutes + parkingBuffer,
       distanceMeters: roadDistanceMeters,
       freshness: demoFreshness(nowIso, 10),
       trafficDelayMinutes: roadDistanceMeters > 5_000 ? 6 : 2,

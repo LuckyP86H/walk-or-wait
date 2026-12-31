@@ -26,7 +26,7 @@ describe("Shared deterministic decision engine (Wave A smoke & invariants)", () 
     const result = scoreAndRecommend([
       makeEstimate({ mode: "walk", doorToDoorMinutes: 15 }),
       makeEstimate({ mode: "transit", doorToDoorMinutes: 11, transferCount: 0 }),
-      makeEstimate({ mode: "drive", doorToDoorMinutes: 16, parkingBufferMinutes: 7 }),
+      makeEstimate({ mode: "drive", doorToDoorMinutes: 23, parkingBufferMinutes: 7 }),
     ]);
 
     expect(result.recommendedMode).toBe("transit");
@@ -39,7 +39,7 @@ describe("Shared deterministic decision engine (Wave A smoke & invariants)", () 
     const result = scoreAndRecommend([
       makeEstimate({ mode: "walk", doorToDoorMinutes: 15 }),
       makeEstimate({ mode: "transit", doorToDoorMinutes: 24, bunched: true }),
-      makeEstimate({ mode: "drive", doorToDoorMinutes: 17, parkingBufferMinutes: 5 }),
+      makeEstimate({ mode: "drive", doorToDoorMinutes: 22, parkingBufferMinutes: 5 }),
     ]);
 
     expect(result.recommendedMode).toBe("walk");
@@ -50,7 +50,7 @@ describe("Shared deterministic decision engine (Wave A smoke & invariants)", () 
     const result = scoreAndRecommend([
       makeEstimate({ mode: "walk", doorToDoorMinutes: 14 }),
       makeEstimate({ mode: "transit", doorToDoorMinutes: 15, transferCount: 0 }),
-      makeEstimate({ mode: "drive", doorToDoorMinutes: 18, parkingBufferMinutes: 5 }),
+      makeEstimate({ mode: "drive", doorToDoorMinutes: 23, parkingBufferMinutes: 5 }),
     ]);
 
     expect(result.recommendedMode).toBe("walk");
@@ -62,7 +62,7 @@ describe("Shared deterministic decision engine (Wave A smoke & invariants)", () 
     const estimates: ModeEstimate[] = [
       makeEstimate({ mode: "walk", doorToDoorMinutes: 14 }),
       makeEstimate({ mode: "transit", doorToDoorMinutes: 16, waitMinutes: 4 }),
-      makeEstimate({ mode: "drive", doorToDoorMinutes: 15, parkingBufferMinutes: 5 }),
+      makeEstimate({ mode: "drive", doorToDoorMinutes: 20, parkingBufferMinutes: 5 }),
     ];
 
     const baseline = JSON.stringify(scoreAndRecommend(estimates));

@@ -19,8 +19,8 @@ export function DemoModeBanner() {
         aria-hidden="true"
       />
       <p className="m-0">
-        <strong style={{ color: "var(--color-ink)" }}>Simulated GTA demo data:</strong> Live Google
-        Maps API keys are not enabled in this environment, so sample times are shown.
+        <strong style={{ color: "var(--color-ink)" }}>Simulated GTA demo data:</strong> These times,
+        departures and service conditions are examples. Do not use them to plan a real trip.
       </p>
     </div>
   );

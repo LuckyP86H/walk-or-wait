@@ -62,6 +62,15 @@ describe("Walk-or-Wait Golden Commute Scenarios (28 GTA cases)", () => {
 });
 
 describe("Decision Engine Hard Property Invariants (FR-04, NFR-03)", () => {
+  it("ranks by entered costs and weather without changing arrival times", () => {
+    const estimates = [makeCleanLiveEstimate("walk", 20), makeCleanLiveEstimate("drive", 16)];
+    const preference = { driveCostCad: 8, transitCostCad: 0, minutesPerDollar: 1 };
+    expect(scoreAndRecommend(estimates, preference).recommendedMode).toBe("walk");
+    const result = scoreAndRecommend(estimates, { ...preference, weatherWalkingWeight: 1 });
+    expect(result.recommendedMode).toBe("drive");
+    expect(result.headline).toContain("16 min");
+    expect(result.scores.map((s) => s.rawMinutes)).toEqual([20, 16]);
+  });
   it("Reproducibility: 100 repeated runs per golden scenario yield byte-identical output", () => {
     for (const scenario of GOLDEN_SCENARIOS) {
       const baseline = JSON.stringify(scoreAndRecommend(scenario.estimates, scenario.options));
@@ -128,7 +137,7 @@ describe("Decision Engine Hard Property Invariants (FR-04, NFR-03)", () => {
     const baseEstimates: ModeEstimate[] = [
       makeCleanLiveEstimate("walk", 20),
       makeCleanLiveEstimate("transit", 14),
-      { ...makeCleanLiveEstimate("drive", 16), parkingBufferMinutes: 5 },
+      { ...makeCleanLiveEstimate("drive", 21), parkingBufferMinutes: 5 },
     ];
 
     const majorAlert: TransitAlertSummary = {

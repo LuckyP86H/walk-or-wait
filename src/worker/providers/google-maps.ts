@@ -480,9 +480,14 @@ function parseTransitLegs(
       legs.push({
         kind: "ride",
         durationMinutes: secondsToWholeMinutes(durationSec),
-        label: headsign
-          ? `Ride ${agencyPrefix}${routeTitle} toward ${headsign}`
-          : `Ride ${agencyPrefix}${routeTitle}`,
+        label: `Ride ${agencyPrefix}${routeTitle}`,
+        ...(details.stopDetails?.arrivalStop?.name
+          ? { arrivalStop: details.stopDetails.arrivalStop.name }
+          : {}),
+        ...(details.stopDetails?.departureTime &&
+        Number.isFinite(Date.parse(details.stopDetails.departureTime))
+          ? { departureTime: details.stopDetails.departureTime }
+          : {}),
         agency,
         ...(lineShortName ? { lineShortName } : {}),
         ...(lineName ? { lineName } : {}),
@@ -551,7 +556,7 @@ export async function fetchGoogleRouteEstimate(
   } else if (params.mode === "drive") {
     fieldMask = GOOGLE_DRIVE_FIELD_MASK;
     body.routingPreference = params.trafficAware === false ? "TRAFFIC_UNAWARE" : "TRAFFIC_AWARE";
-    if (params.trafficAware !== false) {
+    if (params.trafficAware !== false && params.departureTime) {
       body.departureTime = departureIso;
     }
   }
@@ -676,7 +681,7 @@ export async function fetchGoogleRouteEstimate(
     const estimate: ModeEstimate = {
       mode: "drive",
       status: "available",
-      doorToDoorMinutes,
+      doorToDoorMinutes: doorToDoorMinutes + parkingBufferMinutes,
       distanceMeters,
       freshness,
       legs,
@@ -687,8 +692,16 @@ export async function fetchGoogleRouteEstimate(
     return { ok: true, data: estimate, freshness };
   }
 
-  const steps = primaryRoute.legs?.[0]?.steps ?? [];
+  const steps = primaryRoute.legs?.flatMap((leg) => leg.steps ?? []) ?? [];
   const parsed = parseTransitLegs(steps, departureIso);
+  // Provider durations can start at the first itinerary step, not the requested leave-at time.
+  let finalArrival = Number.NaN;
+  for (const step of steps) {
+    if (step.transitDetails)
+      finalArrival = Date.parse(step.transitDetails.stopDetails?.arrivalTime ?? "");
+    else finalArrival += (parseGoogleDurationSeconds(step.staticDuration) ?? 0) * 1000;
+  }
+  const elapsed = (finalArrival - Date.parse(departureIso)) / 60_000;
   const legs =
     parsed.legs.length > 0
       ? parsed.legs
@@ -703,7 +716,9 @@ export async function fetchGoogleRouteEstimate(
   const estimate: ModeEstimate = {
     mode: "transit",
     status: "available",
-    doorToDoorMinutes,
+    doorToDoorMinutes: Number.isFinite(elapsed)
+      ? Math.max(doorToDoorMinutes, Math.round(elapsed))
+      : doorToDoorMinutes,
     distanceMeters,
     freshness: {
       status: "live",
@@ -713,7 +728,7 @@ export async function fetchGoogleRouteEstimate(
     },
     legs,
     waitMinutes: parsed.waitMinutes,
-    transferCount: parsed.transferCount,
+    ...(steps.some((step) => step.transitDetails) ? { transferCount: parsed.transferCount } : {}),
     externalMapUrl,
   };
   return { ok: true, data: estimate, freshness: estimate.freshness };

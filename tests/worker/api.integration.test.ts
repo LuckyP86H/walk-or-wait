@@ -7,6 +7,8 @@ import type {
 } from "../../src/shared/types.ts";
 import { redactSensitiveText, redactUrl, type WorkerEnv } from "../../src/worker/env.ts";
 import { app, resetRateLimiter } from "../../src/worker/index.ts";
+import { fetchGoogleRouteEstimate } from "../../src/worker/providers/google-maps.ts";
+import { assessDisruption } from "../../src/worker/providers/jev.ts";
 import {
   fetchTtcAlerts,
   getCachedTtcAlertsSnapshot,
@@ -280,6 +282,10 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
         expect(data.estimates.length).toBe(3);
         expect(data.estimates.every((e) => e.freshness.source === "demo_fixture")).toBe(true);
         expect(data.recommendation.recommendedMode).not.toBeNull();
+        const drive = data.estimates.find((e) => e.mode === "drive");
+        expect(drive?.doorToDoorMinutes).toBe(
+          drive?.legs.reduce((n, leg) => n + leg.durationMinutes, 0),
+        );
         if (route.expectDegraded) {
           expect(data.degradedNotices.length).toBeGreaterThan(0);
           expect(data.alerts.length).toBeGreaterThan(0);
@@ -304,6 +310,49 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
   });
 
   describe("Live mode: Google Maps SKU/ToS contracts, zero caching & attribution (NFR-05, NFR-07, FR-09)", () => {
+    it("includes the lead time to a later boarding and exposes the provider's stops and departure", async () => {
+      const result = await fetchGoogleRouteEstimate({
+        mode: "transit",
+        origin: GTA_TEST_PLACES.unionStation,
+        destination: GTA_TEST_PLACES.eatonCentre,
+        departureTime: "2026-12-31T13:00:00Z",
+        apiKey: TEST_LIVE_KEY,
+        fetchImpl: async () => jsonResponse(GOOGLE_ROUTES_TRANSIT_FIXTURE),
+      });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.data.waitMinutes).toBe(31);
+        expect(result.data.doorToDoorMinutes).toBeGreaterThanOrEqual(38);
+        expect(result.data.legs.find((l) => l.kind === "ride")).toMatchObject({
+          stopName: "Union Station",
+          arrivalStop: "Queen Station",
+          departureTime: "2026-12-31T13:33:00Z",
+        });
+      }
+    });
+
+    it("keeps malformed Jev answers and timeouts out of the decision", async () => {
+      const alerts = [
+        {
+          id: "test",
+          agency: "TTC" as const,
+          severity: "minor" as const,
+          headline: "Route 504 delay",
+          affectedRoutes: ["504"],
+          observedAt: new Date().toISOString(),
+        },
+      ];
+      expect(
+        await assessDisruption(alerts, "test", async () =>
+          jsonResponse({ answers: { disruption: { type: "noul", noul: 1.2 } } }),
+        ),
+      ).toEqual({ status: "unavailable" });
+      expect(
+        await assessDisruption(alerts, "test", async () => {
+          throw new DOMException("Timed out", "TimeoutError");
+        }),
+      ).toEqual({ status: "unavailable" });
+    });
     it("enforces Places Essentials FieldMask (NEVER displayName) and returns resolved GTA place", async () => {
       let capturedDetailsFieldMask = "";
       let capturedApiKeyHeader = "";
@@ -361,6 +410,7 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
 
     it("executes live parallel compare with zero Google route caching, attaches Google + TTC attributions, and matches active TTC 504 alerts", async () => {
       let googleRouteCallCount = 0;
+      let judgmentCalls = 0;
       const nowSec = Math.floor(Date.now() / 1000);
 
       const fetchStub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -383,6 +433,14 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
           return textResponse(buildTtcAlertsTextFixture(nowSec - 15));
         }
 
+        if (url === "https://api.typesafe.ai/v1/systemone") {
+          judgmentCalls++;
+          const request = JSON.parse(String(init?.body));
+          expect(Object.keys(request.state)).toEqual(["publicAlerts"]);
+          expect(request.questions.disruption.type).toBe("noul");
+          return jsonResponse({ answers: { disruption: { type: "noul", noul: 0.92 } } });
+        }
+
         return textResponse("Unexpected URL", 500);
       });
       vi.stubGlobal("fetch", fetchStub);
@@ -392,12 +450,25 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
         destination: GTA_TEST_PLACES.yongeDundas,
       };
 
-      const res1 = await app.request(postJson("/api/compare", reqBody), undefined, LIVE_ENV);
+      const res1 = await app.request(postJson("/api/compare", reqBody), undefined, {
+        ...LIVE_ENV,
+        TYPESAFE_API_KEY: "test-jev",
+      });
       expect(res1.status).toBe(200);
       expect(res1.headers.get("cache-control")).toBe("no-store");
 
       const data1 = (await res1.json()) as CompareResponse;
       expect(data1.demoMode).toBe(false);
+      expect(data1.recommendation.alertJudgment).toEqual({ status: "assessed", probability: 0.92 });
+      expect(data1.recommendation.confidence).toBe("degraded");
+      expect(data1.estimates.find((e) => e.mode === "drive")?.doorToDoorMinutes).toBe(16);
+      expect(
+        data1.estimates.find((e) => e.mode === "transit")?.legs.find((l) => l.kind === "ride"),
+      ).toMatchObject({
+        lineShortName: "504",
+        stopName: "King St W at Spadina Ave",
+        arrivalStop: "King St W at Yonge St",
+      });
       expect(
         data1.attributions.some((a) => a.provider === "Google Maps" && a.termsUrl && a.privacyUrl),
       ).toBe(true);
@@ -413,6 +484,7 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
       const res2 = await app.request(postJson("/api/compare", reqBody), undefined, LIVE_ENV);
       expect(res2.status).toBe(200);
       expect(googleRouteCallCount).toBe(6);
+      expect(judgmentCalls).toBe(1);
     });
   });
 

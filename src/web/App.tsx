@@ -1,6 +1,13 @@
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ApiError, CompareResponse, ModeEstimate, PlaceRef } from "../shared/types.ts";
+import { comparePreferencesSchema } from "../shared/schemas.ts";
+import type {
+  ApiError,
+  ComparePreferences,
+  CompareResponse,
+  ModeEstimate,
+  PlaceRef,
+} from "../shared/types.ts";
 import { compareTrip, fetchAutocomplete, resolvePlace } from "./api.ts";
 import { Header } from "./components/Header.tsx";
 import { ModeCard } from "./components/ModeCard.tsx";
@@ -12,6 +19,7 @@ import {
   IdlePrompt,
   LoadingSkeleton,
 } from "./components/StatusStates.tsx";
+import { TripPreferences } from "./components/TripPreferences.tsx";
 import { TripSearch } from "./components/TripSearch.tsx";
 import { VerdictCard } from "./components/VerdictCard.tsx";
 import type { QuickScenario } from "./scenarios.ts";
@@ -55,6 +63,8 @@ export function App() {
   const [origin, setOrigin] = useState<FieldState>({ text: "", place: null });
   const [destination, setDestination] = useState<FieldState>({ text: "", place: null });
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
+  const [preferences, setPreferences] = useState<ComparePreferences>({});
+  const [leaveIn, setLeaveIn] = useState(0);
   const [feedback, setFeedback] = useState<{ message: string; isError: boolean }>({
     message: "Enter any two locations in the Greater Toronto Area.",
     isError: false,
@@ -131,6 +141,16 @@ export function App() {
 
   async function executeCompare(originRef: PlaceRef, destinationRef: PlaceRef) {
     activeAbortRef.current?.abort();
+    const valid = comparePreferencesSchema.safeParse(preferences);
+    if (!valid.success) {
+      const issue = valid.error.issues[0];
+      setFeedback({
+        isError: true,
+        message: `Trip preferences: ${issue?.path.join(".") ?? ""} ${issue?.message ?? "Invalid value"}`,
+      });
+      setView({ status: "idle" });
+      return;
+    }
     const controller = new AbortController();
     activeAbortRef.current = controller;
 
@@ -141,6 +161,10 @@ export function App() {
       {
         origin: originRef,
         destination: destinationRef,
+        preferences,
+        ...(leaveIn
+          ? { departureTime: new Date(Date.now() + leaveIn * 60_000).toISOString() }
+          : {}),
       },
       controller.signal,
     );
@@ -341,7 +365,22 @@ export function App() {
             setInvalidField(isError ? "origin" : null);
             setFeedback({ message, isError });
           }}
-        />
+        >
+          <TripPreferences
+            value={preferences}
+            onChange={(next) => {
+              activeAbortRef.current?.abort();
+              setPreferences(next);
+              setView({ status: "idle" });
+            }}
+            leaveIn={leaveIn}
+            onLeaveIn={(next) => {
+              activeAbortRef.current?.abort();
+              setLeaveIn(next);
+              setView({ status: "idle" });
+            }}
+          />
+        </TripSearch>
 
         <section
           aria-live="polite"
@@ -376,7 +415,7 @@ export function App() {
 
               <VerdictCard
                 recommendation={activeResponse.recommendation}
-                generatedAt={activeResponse.generatedAt}
+                generatedAt={activeResponse.departureTime}
                 demoMode={activeResponse.demoMode}
               />
 

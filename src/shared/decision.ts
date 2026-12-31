@@ -1,4 +1,6 @@
 import type {
+  AlertJudgment,
+  ComparePreferences,
   CompareRecommendation,
   DecisionConfidence,
   FreshnessStatus,
@@ -10,11 +12,9 @@ import type {
   TravelMode,
 } from "./types.ts";
 
-export interface ScoringOptions {
+export interface ScoringOptions extends ComparePreferences {
   /** Threshold in effective minutes where the top two options are surfaced as a close call. */
   closeCallMarginMinutes: number;
-  /** Default extra minutes added to driving for downtown/urban parking search when unspecified. */
-  defaultParkingBufferMinutes: number;
   /** Walk duration in minutes before a gentle fatigue adjustment begins. */
   maxComfortableWalkMinutes: number;
   /** Extra minutes added per 10 minutes walked above maxComfortableWalkMinutes (strictly monotonic). */
@@ -37,7 +37,6 @@ export interface ScoringOptions {
 
 export const DEFAULT_SCORING_OPTIONS: ScoringOptions = {
   closeCallMarginMinutes: 3,
-  defaultParkingBufferMinutes: 5,
   maxComfortableWalkMinutes: 25,
   walkFatiguePer10Min: 2,
   bunchingPenaltyMinutes: 6,
@@ -199,11 +198,11 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
         minutes: transfers * options.transferPenaltyMinutes,
         reason:
           transfers === 1
-            ? "It includes 1 transfer connection"
-            : `It includes ${transfers} transfer connections`,
+            ? "Transit requires 1 transfer"
+            : `Transit requires ${transfers} transfers`,
       });
       highlights.push(transfers === 1 ? "1 transfer" : `${transfers} transfers`);
-    } else {
+    } else if (estimate.transferCount === 0) {
       highlights.push("Direct route");
     }
 
@@ -242,17 +241,9 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
   }
 
   if (estimate.mode === "drive") {
-    const parkingBuffer = Math.max(
-      0,
-      estimate.parkingBufferMinutes ?? options.defaultParkingBufferMinutes,
-    );
+    const parkingBuffer = estimate.parkingBufferMinutes ?? 0;
     if (parkingBuffer > 0) {
-      penalties.push({
-        code: "DRIVE_PARKING_BUFFER",
-        minutes: roundMinutes(parkingBuffer),
-        reason: `Parking adds about ${Math.round(parkingBuffer)} min`,
-      });
-      highlights.push(`+${Math.round(parkingBuffer)} min parking`);
+      highlights.push(`Includes ${Math.round(parkingBuffer)} min parking`);
     }
     if ((estimate.trafficDelayMinutes ?? 0) >= 5) {
       highlights.push(`+${Math.round(estimate.trafficDelayMinutes ?? 0)} min traffic`);
@@ -268,6 +259,31 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
     highlights.push("Approx. estimate");
   }
 
+  const cost =
+    estimate.mode === "drive"
+      ? options.driveCostCad
+      : estimate.mode === "transit"
+        ? options.transitCostCad
+        : undefined;
+  if (cost !== undefined) {
+    highlights.push(`Your estimate: CAD $${cost.toFixed(2)}`);
+    if (cost > 0 && options.minutesPerDollar)
+      penalties.push({
+        code: "TRIP_COST",
+        minutes: roundMinutes(cost * options.minutesPerDollar),
+        reason: `${MODE_DISPLAY_NAME[estimate.mode]} costs CAD $${cost.toFixed(2)} at your entered price`,
+      });
+  }
+  const walking =
+    estimate.mode === "walk"
+      ? rawMinutes
+      : estimate.legs.reduce((n, leg) => n + (leg.kind === "walk" ? leg.durationMinutes : 0), 0);
+  if (walking > 0 && options.weatherWalkingWeight)
+    penalties.push({
+      code: "WEATHER_PREFERENCE",
+      minutes: roundMinutes(walking * options.weatherWalkingWeight),
+      reason: `${MODE_DISPLAY_NAME[estimate.mode]} includes outdoor walking you prefer to avoid in this weather`,
+    });
   const penaltyTotal = penalties.reduce((sum, penalty) => sum + penalty.minutes, 0);
   const effectiveMinutes = roundMinutes(rawMinutes + penaltyTotal);
 
@@ -348,14 +364,14 @@ function buildRecommendationCopy(
       const extra = runnerPenalty ? `, and ${lowerFirst(runnerPenalty.reason)}` : "";
       rationale = `${winnerName} saves about ${rawSaved} min over ${runnerNameLower} (${formatWholeMinutes(runnerUp.rawMinutes)})${extra}.`;
     } else if (runnerPenalty) {
-      rationale = `${winnerName} (${formatWholeMinutes(winnerRaw)}) is more dependable than ${runnerNameLower} right now because ${lowerFirst(runnerPenalty.reason)}.`;
+      rationale = `${winnerName} (${formatWholeMinutes(winnerRaw)}) ranks ahead of ${runnerNameLower} (${formatWholeMinutes(runnerUp.rawMinutes)}). ${runnerPenalty.reason}.`;
     } else {
       rationale = `${winnerName} (${formatWholeMinutes(winnerRaw)}) offers the smoothest door-to-door trip compared with ${runnerNameLower} (${formatWholeMinutes(runnerUp.rawMinutes)}).`;
     }
   }
 
   if (degradedData) {
-    rationale += " Some live data is unavailable, so treat times as approximate.";
+    rationale += " Conditions are uncertain, so treat times as approximate.";
   }
 
   return { headline, rationale };
@@ -368,6 +384,7 @@ function buildRecommendationCopy(
 export function scoreAndRecommend(
   estimates: readonly ModeEstimate[],
   overrides?: Partial<ScoringOptions>,
+  alertJudgment?: AlertJudgment,
 ): CompareRecommendation {
   const options: ScoringOptions = { ...DEFAULT_SCORING_OPTIONS, ...overrides };
   const estimatesByMode = new Map<TravelMode, ModeEstimate>();
@@ -381,14 +398,19 @@ export function scoreAndRecommend(
     scoresByMode.set(score.mode, score);
   }
 
-  const degradedData = estimates.some(
-    (estimate) =>
-      estimate.freshness.status === "stale" ||
-      estimate.freshness.status === "scheduled" ||
-      estimate.freshness.status === "estimated" ||
-      (estimate.freshness.status === "unavailable" &&
-        estimate.freshness.degradedReason !== "NO_SERVICE"),
-  );
+  const uncertainTransit =
+    alertJudgment?.status === "feed_degraded" ||
+    (alertJudgment?.status === "assessed" && alertJudgment.probability >= 0.85);
+  const degradedData =
+    uncertainTransit ||
+    estimates.some(
+      (estimate) =>
+        estimate.freshness.status === "stale" ||
+        estimate.freshness.status === "scheduled" ||
+        estimate.freshness.status === "estimated" ||
+        (estimate.freshness.status === "unavailable" &&
+          estimate.freshness.degradedReason !== "NO_SERVICE"),
+    );
 
   const ranked = scores
     .filter(
@@ -436,7 +458,7 @@ export function scoreAndRecommend(
 
   const winnerFreshness = estimatesByMode.get(winner.mode)?.freshness.status ?? "unavailable";
   let confidence: DecisionConfidence;
-  if (degradedData && winnerFreshness !== "live") {
+  if (uncertainTransit || (degradedData && winnerFreshness !== "live")) {
     confidence = "degraded";
   } else if (closeCall) {
     confidence = "close_call";
@@ -468,6 +490,7 @@ export function scoreAndRecommend(
 
   return {
     recommendedMode: winner.mode,
+    ...(alertJudgment ? { alertJudgment } : {}),
     runnerUpMode: runnerUp?.mode ?? null,
     confidence,
     closeCall,

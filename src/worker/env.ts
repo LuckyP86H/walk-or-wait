@@ -2,6 +2,7 @@ export interface WorkerEnv {
   ASSETS?: Fetcher;
   ENVIRONMENT?: string;
   GOOGLE_MAPS_API_KEY?: string;
+  TYPESAFE_API_KEY?: string;
   WALK_OR_WAIT_DEMO_MODE?: string;
   RATE_LIMIT_MAX_PER_MIN?: string;
 }

@@ -120,7 +120,7 @@ export function formatArrivalClock(minutesFromNow: number, generatedAtIso?: stri
   const baseMs = generatedAtIso ? Date.parse(generatedAtIso) : Number.NaN;
   const startMs = Number.isFinite(baseMs) ? baseMs : Date.now();
   const target = new Date(startMs + Math.round(minutesFromNow) * 60_000);
-  return `Arrives ${target.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  return `Arrives ${target.toLocaleTimeString("en-CA", { timeZone: "America/Toronto", hour: "numeric", minute: "2-digit", timeZoneName: "short" })}`;
 }
 
 export function formatFreshnessBadge(freshness: FeedFreshness): {

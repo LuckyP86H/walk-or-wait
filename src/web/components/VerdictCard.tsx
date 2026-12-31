@@ -68,7 +68,7 @@ export function VerdictCard({ recommendation, generatedAt, demoMode }: VerdictCa
           ) : (
             <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
           )}
-          <span>{badgeLabel}</span>
+          <span>{demoMode ? "Example only" : badgeLabel}</span>
         </span>
 
         <span className="text-sm font-medium tabular-nums" style={{ color: metaColor }}>
@@ -85,6 +85,7 @@ export function VerdictCard({ recommendation, generatedAt, demoMode }: VerdictCa
           overflowWrap: "break-word",
         }}
       >
+        {demoMode ? "Sample: " : ""}
         {recommendation.headline}
       </h2>
 
@@ -97,6 +98,25 @@ export function VerdictCard({ recommendation, generatedAt, demoMode }: VerdictCa
       >
         {recommendation.rationale}
       </p>
+      {recommendation.alertJudgment && (
+        <p className="m-0 text-sm">
+          {(() => {
+            const judgment = recommendation.alertJudgment;
+            switch (judgment.status) {
+              case "assessed":
+                return `Jev (TypeSafe): ${Math.round(judgment.probability * 100)}% model probability that the matched notices describe a disruption. This is not the chance of arriving on time.`;
+              case "feed_degraded":
+                return "TTC alerts are stale or unavailable. Confidence is reduced; Jev did not assess these alerts.";
+              case "off":
+                return "Jev (TypeSafe) is off. Confidence uses route estimates and observed feed conditions only.";
+              case "unavailable":
+                return "Jev assessment unavailable. The comparison uses the route estimates and feed conditions.";
+              case "no_alert":
+                return "No matching live TTC alert to assess with Jev.";
+            }
+          })()}
+        </p>
+      )}
 
       {recommendation.tradeOffs.length > 0 ? (
         <ul

@@ -51,21 +51,36 @@ export const placeRefSchema = z.object({
   formattedAddress: z.string().trim().min(1).max(240).optional(),
 });
 
-export const comparePreferencesSchema = z.object({
-  parkingBufferMinutes: z
-    .number()
-    .finite()
-    .min(0, "Parking buffer cannot be negative.")
-    .max(30, "Parking buffer cannot exceed 30 minutes.")
-    .optional(),
-  maxComfortableWalkMinutes: z
-    .number()
-    .finite()
-    .min(5, "Comfortable walk threshold must be at least 5 minutes.")
-    .max(90, "Comfortable walk threshold cannot exceed 90 minutes.")
-    .optional(),
-  includeDrive: z.boolean().optional(),
-});
+export const comparePreferencesSchema = z
+  .object({
+    parkingBufferMinutes: z
+      .number()
+      .finite()
+      .min(0, "Parking buffer cannot be negative.")
+      .max(30, "Parking buffer cannot exceed 30 minutes.")
+      .optional(),
+    maxComfortableWalkMinutes: z
+      .number()
+      .finite()
+      .min(5, "Comfortable walk threshold must be at least 5 minutes.")
+      .max(90, "Comfortable walk threshold cannot exceed 90 minutes.")
+      .optional(),
+    includeDrive: z.boolean().optional(),
+    transitCostCad: z.number().min(0).max(500).optional(),
+    driveCostCad: z.number().min(0).max(500).optional(),
+    minutesPerDollar: z.number().min(0).max(10).optional(),
+    weatherWalkingWeight: z.number().min(0).max(1).optional(),
+  })
+  .refine(
+    (p) =>
+      !p.minutesPerDollar ||
+      (p.transitCostCad !== undefined &&
+        (p.includeDrive === false || p.driveCostCad !== undefined)),
+    {
+      message:
+        "Enter a transit fare and, if driving is included, a driving cost before weighting prices.",
+    },
+  );
 
 export const compareRequestSchema = z
   .object({

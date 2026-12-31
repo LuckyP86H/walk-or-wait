@@ -81,6 +81,8 @@ export interface TripLeg {
   lineShortName?: string;
   lineName?: string;
   stopName?: string;
+  arrivalStop?: string;
+  departureTime?: string;
   headsign?: string;
 }
 
@@ -127,7 +129,8 @@ export type ScorePenaltyCode =
   | "TRANSIT_SCHEDULED_ONLY"
   | "TRANSIT_ALERT_MAJOR"
   | "TRANSIT_ALERT_SEVERE"
-  | "DRIVE_PARKING_BUFFER"
+  | "TRIP_COST"
+  | "WEATHER_PREFERENCE"
   | "ESTIMATED_FALLBACK";
 
 export interface ScorePenalty {
@@ -149,10 +152,15 @@ export interface ModeScore {
 
 export type DecisionConfidence = "clear" | "close_call" | "degraded";
 
+export type AlertJudgment =
+  | { status: "assessed"; probability: number }
+  | { status: "off" | "no_alert" | "feed_degraded" | "unavailable" };
+
 export interface CompareRecommendation {
   recommendedMode: TravelMode | null;
   runnerUpMode: TravelMode | null;
   confidence: DecisionConfidence;
+  alertJudgment?: AlertJudgment;
   closeCall: boolean;
   degradedData: boolean;
   /** Scannable action headline in plain English. */
@@ -165,6 +173,12 @@ export interface CompareRecommendation {
 }
 
 export interface ComparePreferences {
+  transitCostCad?: number;
+  driveCostCad?: number;
+  /** Minutes the commuter would spend to save one dollar. */
+  minutesPerDollar?: number;
+  /** Extra walking discomfort per outdoor walking minute (not added to arrival time). */
+  weatherWalkingWeight?: number;
   /** Extra parking search buffer in minutes (defaults to 5). */
   parkingBufferMinutes?: number;
   /** Walk duration in minutes before a gentle fatigue buffer applies (defaults to 25). */
@@ -191,6 +205,7 @@ export interface AttributionNotice {
 export interface CompareResponse {
   requestId: string;
   generatedAt: string;
+  departureTime: string;
   demoMode: boolean;
   origin: PlaceRef;
   destination: PlaceRef;

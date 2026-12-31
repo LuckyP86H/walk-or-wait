@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Secret hygiene scan (SEC-01)
         uses: gitleaks/gitleaks-action@v2

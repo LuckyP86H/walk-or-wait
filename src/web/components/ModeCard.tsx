@@ -129,6 +129,8 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
           : { backgroundColor: "var(--color-paper-2)", color: "var(--color-ink-2)" };
 
   const alerts = estimate.activeAlerts ?? [];
+  const simulated = estimate.freshness.source === "demo_fixture";
+  const boarding = estimate.legs.find((leg) => leg.kind === "ride");
   const highlights = score?.highlights ?? [];
   const hasExpandableDetails = estimate.legs.length > 0 || (score?.penalties.length ?? 0) > 0;
 
@@ -174,7 +176,7 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
                     color: "var(--color-accent-soft-ink)",
                   }}
                 >
-                  Recommended
+                  {simulated ? "Sample choice" : "Recommended"}
                 </span>
               ) : null}
 
@@ -182,7 +184,7 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
                 className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
                 style={freshnessStyle}
               >
-                {freshness.label}
+                {simulated ? "Simulated" : freshness.label}
               </span>
             </div>
 
@@ -216,6 +218,13 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
       <p className="m-0 text-sm tabular-nums" style={{ color: "var(--color-ink)" }}>
         {summarizeBreakdown(estimate)}
       </p>
+      {estimate.mode === "transit" && isAvailable && (
+        <p className="m-0 text-sm">
+          {boarding?.departureTime
+            ? `Itinerary departure: ${formatBoardingTime(boarding.departureTime)}${boarding.stopName ? ` from ${boarding.stopName}` : ""} (provider time, not guaranteed).`
+            : "Next departure unavailable."}
+        </p>
+      )}
 
       {highlights.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
@@ -283,6 +292,9 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
                     <span className="min-w-0">
                       {leg.label}
                       {leg.headsign ? ` (toward ${leg.headsign})` : ""}
+                      {leg.kind === "ride" && leg.stopName ? ` · Board at ${leg.stopName}` : ""}
+                      {leg.arrivalStop ? ` · Exit at ${leg.arrivalStop}` : ""}
+                      {leg.departureTime ? ` · ${formatBoardingTime(leg.departureTime)}` : ""}
                     </span>
                     <span className="shrink-0 font-medium" style={{ color: "var(--color-ink)" }}>
                       {formatMinutes(leg.durationMinutes)}
@@ -317,4 +329,15 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
       ) : null}
     </li>
   );
+}
+
+function formatBoardingTime(iso: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(new Date(iso));
 }

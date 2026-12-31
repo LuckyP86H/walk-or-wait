@@ -1,8 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const externalBaseUrl = process.env.PLAYWRIGHT_BASE_URL;
-const localPort = 8787;
-const baseURL = externalBaseUrl ?? `http://127.0.0.1:${localPort}`;
+const localPort = 8797;
+const baseURL = externalBaseUrl || `http://127.0.0.1:${localPort}`;
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -44,7 +44,7 @@ export default defineConfig({
         webServer: {
           command: `bun run build:web && bunx wrangler dev --port ${localPort} --ip 127.0.0.1 --var WALK_OR_WAIT_DEMO_MODE:true`,
           url: `${baseURL}/api/health`,
-          reuseExistingServer: !process.env.CI,
+          reuseExistingServer: false,
           timeout: 120_000,
         },
       }),

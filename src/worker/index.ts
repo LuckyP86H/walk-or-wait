@@ -126,6 +126,11 @@ app.get("/api/health", (c) => {
     ok: true,
     service: "walk-or-wait",
     mode: demoMode ? "demo" : "live",
+    jev: demoMode
+      ? "disabled_in_demo"
+      : c.env.TYPESAFE_API_KEY?.trim()
+        ? "configured"
+        : "not_configured",
     demoMode,
     environment: c.env.ENVIRONMENT ?? "development",
     timestamp: new Date().toISOString(),
@@ -425,7 +430,10 @@ app.all("/api/*", (c) => {
 
 app.onError((error, c) => {
   const requestId = crypto.randomUUID();
-  const safeMessage = redactSensitiveText(error.message, [c.env.GOOGLE_MAPS_API_KEY]);
+  const safeMessage = redactSensitiveText(error.message, [
+    c.env.GOOGLE_MAPS_API_KEY,
+    c.env.TYPESAFE_API_KEY,
+  ]);
   applySecurityHeaders(c);
   emitStructuredLog({
     requestId,
