@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { Link2, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { comparePreferencesSchema } from "../shared/schemas.ts";
 import type {
@@ -58,13 +58,48 @@ function sortEstimatesForDisplay(
   });
 }
 
+const PREFS_KEY = "walk-or-wait-prefs";
+const RECENTS_KEY = "walk-or-wait-recents";
+interface RecentTrip {
+  origin: PlaceRef;
+  destination: PlaceRef;
+}
+function loadJson<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+function placeFromUrl(prefix: string, params: URLSearchParams): PlaceRef | null {
+  const label = params.get(`${prefix}label`);
+  const lat = Number(params.get(`${prefix}lat`));
+  const lng = Number(params.get(`${prefix}lng`));
+  return label && Number.isFinite(lat) && Number.isFinite(lng)
+    ? { label, coords: { lat, lng } }
+    : null;
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
   const [origin, setOrigin] = useState<FieldState>({ text: "", place: null });
   const [destination, setDestination] = useState<FieldState>({ text: "", place: null });
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
-  const [preferences, setPreferences] = useState<ComparePreferences>({});
-  const [leaveIn, setLeaveIn] = useState(0);
+  const [preferences, setPreferences] = useState<ComparePreferences>(() => {
+    const saved = loadJson<{ preferences: ComparePreferences }>(PREFS_KEY);
+    const parsed = saved ? comparePreferencesSchema.safeParse(saved.preferences) : null;
+    return parsed?.success ? parsed.data : {};
+  });
+  const [leaveIn, setLeaveIn] = useState(
+    () => loadJson<{ leaveIn: number }>(PREFS_KEY)?.leaveIn ?? 0,
+  );
+  const [stale, setStale] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [recents, setRecents] = useState<RecentTrip[]>(
+    () => loadJson<RecentTrip[]>(RECENTS_KEY) ?? [],
+  );
   const [feedback, setFeedback] = useState<{ message: string; isError: boolean }>({
     message: "Enter any two locations in the Greater Toronto Area.",
     isError: false,
@@ -75,6 +110,8 @@ export function App() {
   const originInputRef = useRef<HTMLInputElement | null>(null);
   const destinationInputRef = useRef<HTMLInputElement | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const resultsRef = useRef<HTMLElement | null>(null);
+  const lastAnnouncedRef = useRef<string>("");
 
   useEffect(() => {
     applyTheme(theme, false);
@@ -85,6 +122,41 @@ export function App() {
       activeAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ preferences, leaveIn }));
+    } catch {
+      /* private mode */
+    }
+  }, [preferences, leaveIn]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: run once from URL
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const o = placeFromUrl("o", params);
+    const d = placeFromUrl("d", params);
+    if (o && d) {
+      setOrigin({ text: o.label, place: o });
+      setDestination({ text: d.label, place: d });
+      void executeCompare(o, d);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (view.status !== "result" && view.status !== "degraded" && view.status !== "error") return;
+    const key =
+      view.status === "error"
+        ? (view.error.requestId ?? view.error.message)
+        : view.response.generatedAt;
+    if (lastAnnouncedRef.current === key) return;
+    lastAnnouncedRef.current = key;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    resultsRef.current?.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
+    document
+      .getElementById(view.status === "error" ? "error-heading" : "verdict-heading")
+      ?.focus({ preventScroll: true });
+  }, [view]);
 
   function handleToggleTheme() {
     setTheme((current) => {
@@ -155,7 +227,9 @@ export function App() {
     activeAbortRef.current = controller;
 
     setInvalidField(null);
-    setView({ status: "loading" });
+    const hadResponse = view.status === "result" || view.status === "degraded";
+    if (hadResponse) setRefreshing(true);
+    else setView({ status: "loading" });
 
     const result = await compareTrip(
       {
@@ -173,10 +247,20 @@ export function App() {
       return;
     }
 
+    setRefreshing(false);
     if (!result.ok) {
-      setView({ status: "error", error: result.error });
+      if (hadResponse) {
+        setStale(true);
+        setFeedback({
+          message: `Refresh failed: ${result.error.message} Showing the previous result.`,
+          isError: true,
+        });
+      } else {
+        setView({ status: "error", error: result.error });
+      }
       return;
     }
+    setStale(false);
 
     const response = result.data;
     const isDegraded = response.degradedNotices.length > 0 || response.recommendation.degradedData;
@@ -184,6 +268,20 @@ export function App() {
     setView({
       status: isDegraded ? "degraded" : "result",
       response,
+    });
+    setRecents((prev) => {
+      const next = [
+        { origin: originRef, destination: destinationRef },
+        ...prev.filter(
+          (x) => x.origin.label !== originRef.label || x.destination.label !== destinationRef.label,
+        ),
+      ].slice(0, 5);
+      try {
+        localStorage.setItem(RECENTS_KEY, JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
     });
   }
 
@@ -228,7 +326,10 @@ export function App() {
     activeAbortRef.current = controller;
     setView({ status: "loading" });
 
-    const resolvedOrigin = await resolveTextIfNeeded(origin, controller.signal);
+    const [resolvedOrigin, resolvedDest] = await Promise.all([
+      resolveTextIfNeeded(origin, controller.signal),
+      resolveTextIfNeeded(destination, controller.signal),
+    ]);
     if (controller.signal.aborted) {
       return;
     }
@@ -240,10 +341,6 @@ export function App() {
       return;
     }
 
-    const resolvedDest = await resolveTextIfNeeded(destination, controller.signal);
-    if (controller.signal.aborted) {
-      return;
-    }
     if (!resolvedDest.ok) {
       setView({ status: "idle" });
       setInvalidField("destination");
@@ -252,6 +349,19 @@ export function App() {
       return;
     }
 
+    if (
+      Math.abs(resolvedOrigin.place.coords.lat - resolvedDest.place.coords.lat) < 0.0005 &&
+      Math.abs(resolvedOrigin.place.coords.lng - resolvedDest.place.coords.lng) < 0.0005
+    ) {
+      setView({ status: "idle" });
+      setInvalidField("destination");
+      setFeedback({
+        message: "Those look like the same place. Choose a different destination.",
+        isError: true,
+      });
+      destinationInputRef.current?.focus();
+      return;
+    }
     setOrigin({ text: resolvedOrigin.place.label, place: resolvedOrigin.place });
     setDestination({ text: resolvedDest.place.label, place: resolvedDest.place });
     setFeedback({
@@ -273,7 +383,9 @@ export function App() {
 
   function clearStaleResult() {
     activeAbortRef.current?.abort();
-    setView({ status: "idle" });
+    setRefreshing(false);
+    if (view.status === "result" || view.status === "degraded") setStale(true);
+    else setView({ status: "idle" });
   }
 
   function handleSwap() {
@@ -309,6 +421,20 @@ export function App() {
       )
     : [];
 
+  const winnerEstimate = activeResponse?.estimates.find(
+    (e) => e.mode === activeResponse.recommendation.recommendedMode,
+  );
+  const torontoClock = (iso: string) =>
+    new Date(iso).toLocaleTimeString("en-CA", {
+      timeZone: "America/Toronto",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  const actionLine =
+    activeResponse && winnerEstimate?.doorToDoorMinutes
+      ? `Leave ${torontoClock(activeResponse.departureTime)} · Arrives ${torontoClock(new Date(Date.parse(activeResponse.departureTime) + winnerEstimate.doorToDoorMinutes * 60_000).toISOString())} Toronto`
+      : undefined;
+
   return (
     <div className="flex min-h-[100dvh] flex-col">
       <a
@@ -324,7 +450,7 @@ export function App() {
 
       <Header theme={theme} onToggleTheme={handleToggleTheme} />
 
-      <main className="mx-auto flex w-full max-w-[42.5rem] flex-1 flex-col gap-6 px-4 pb-10 pt-6">
+      <main className="mx-auto flex w-full max-w-[42.5rem] flex-1 flex-col gap-4 px-4 pb-10 pt-4">
         <TripSearch
           origin={origin}
           destination={destination}
@@ -378,26 +504,48 @@ export function App() {
           }}
         >
           <TripPreferences
+            disabled={view.status === "loading" || refreshing}
             value={preferences}
             onChange={(next) => {
-              activeAbortRef.current?.abort();
+              clearStaleResult();
               setPreferences(next);
-              setView({ status: "idle" });
             }}
             leaveIn={leaveIn}
             onLeaveIn={(next) => {
-              activeAbortRef.current?.abort();
+              clearStaleResult();
               setLeaveIn(next);
-              setView({ status: "idle" });
             }}
           />
         </TripSearch>
 
+        {recents.length > 0 && !activeResponse ? (
+          <div className="flex flex-col gap-2">
+            <h2 className="m-0 text-sm font-medium" style={{ color: "var(--color-ink-2)" }}>
+              Recent trips
+            </h2>
+            <div className="wow-scroll-row -mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
+              {recents.map((trip) => (
+                <button
+                  key={`${trip.origin.label}-${trip.destination.label}`}
+                  type="button"
+                  className="wow-chip inline-flex min-h-[44px] shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-medium"
+                  onClick={() => {
+                    setOrigin({ text: trip.origin.label, place: trip.origin });
+                    setDestination({ text: trip.destination.label, place: trip.destination });
+                    void executeCompare(trip.origin, trip.destination);
+                  }}
+                >
+                  {trip.origin.label.split(",")[0]} → {trip.destination.label.split(",")[0]}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         <section
-          aria-live="polite"
-          aria-busy={view.status === "loading"}
+          ref={resultsRef}
+          aria-busy={view.status === "loading" || refreshing}
           data-state={view.status}
-          className="flex flex-col gap-4 border-t pt-6"
+          className="flex scroll-mt-[64px] flex-col gap-4 border-t pt-6"
           style={{ borderColor: "var(--color-rule)" }}
         >
           {view.status === "idle" ? <IdlePrompt /> : null}
@@ -412,8 +560,39 @@ export function App() {
             />
           ) : null}
 
+          <p className="sr-only" role="status">
+            {activeResponse
+              ? `Recommendation: ${activeResponse.recommendation.headline}. ${actionLine ?? ""}`
+              : ""}
+          </p>
           {activeResponse ? (
             <>
+              {stale || refreshing ? (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm"
+                  style={{
+                    borderColor: "var(--color-warn-border)",
+                    backgroundColor: "var(--color-warn-bg)",
+                    color: "var(--color-warn-ink)",
+                  }}
+                >
+                  <span>
+                    {refreshing
+                      ? "Refreshing times…"
+                      : "Trip changed — this result is for the previous trip."}
+                  </span>
+                  {!refreshing ? (
+                    <button
+                      type="button"
+                      onClick={handleRefresh}
+                      className="wow-btn-secondary inline-flex min-h-[44px] cursor-pointer items-center rounded-lg px-3 font-medium"
+                    >
+                      Compare again
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               {activeResponse.demoMode ? <DemoModeBanner /> : null}
 
               {activeResponse.degradedNotices.length > 0 ? (
@@ -429,7 +608,20 @@ export function App() {
                 recommendation={activeResponse.recommendation}
                 generatedAt={activeResponse.generatedAt}
                 demoMode={activeResponse.demoMode}
+                actionLine={actionLine}
               />
+              <div className="wow-scroll-row -mx-4 flex gap-2 overflow-x-auto px-4">
+                {sortedEstimates.map((e) => (
+                  <a
+                    key={e.mode}
+                    href={`#mode-${e.mode}`}
+                    className="wow-chip inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-medium no-underline"
+                  >
+                    {e.mode === "transit" ? "Transit" : e.mode[0]?.toUpperCase() + e.mode.slice(1)}{" "}
+                    {e.doorToDoorMinutes ? `${Math.round(e.doorToDoorMinutes)} min` : "—"}
+                  </a>
+                ))}
+              </div>
 
               <div className="flex flex-col gap-1">
                 <h3 className="m-0 text-base font-bold" style={{ color: "var(--color-ink)" }}>
@@ -452,6 +644,11 @@ export function App() {
                       score={score}
                       recommended={activeResponse.recommendation.recommendedMode === estimate.mode}
                       departureTime={activeResponse.departureTime}
+                      deltaMinutes={
+                        winnerEstimate?.doorToDoorMinutes && estimate.doorToDoorMinutes
+                          ? estimate.doorToDoorMinutes - winnerEstimate.doorToDoorMinutes
+                          : null
+                      }
                     />
                   );
                 })}
@@ -467,6 +664,29 @@ export function App() {
                   <span>Refresh times</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    const params = new URLSearchParams({
+                      olabel: activeResponse.origin.label,
+                      olat: String(activeResponse.origin.coords.lat),
+                      olng: String(activeResponse.origin.coords.lng),
+                      dlabel: activeResponse.destination.label,
+                      dlat: String(activeResponse.destination.coords.lat),
+                      dlng: String(activeResponse.destination.coords.lng),
+                    });
+                    void navigator.clipboard
+                      ?.writeText(`${window.location.origin}${window.location.pathname}?${params}`)
+                      .then(() => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 2000);
+                      });
+                  }}
+                  className="wow-btn-secondary inline-flex min-h-[44px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium"
+                >
+                  <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{copied ? "Link copied" : "Copy trip link"}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {

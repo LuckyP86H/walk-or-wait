@@ -5,6 +5,7 @@ interface VerdictCardProps {
   recommendation: CompareRecommendation;
   generatedAt: string;
   demoMode: boolean;
+  actionLine?: string;
 }
 
 function formatCheckedTime(iso: string): string {
@@ -12,10 +13,24 @@ function formatCheckedTime(iso: string): string {
   if (!Number.isFinite(parsed)) {
     return "Updated just now";
   }
-  return `Checked ${new Date(parsed).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  const ageMin = Math.max(0, Math.round((Date.now() - parsed) / 60_000));
+  const clock = new Date(parsed).toLocaleTimeString("en-CA", {
+    timeZone: "America/Toronto",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+  return ageMin >= 2
+    ? `Checked ${clock} · ${ageMin} min ago — refresh for latest`
+    : `Checked ${clock}`;
 }
 
-export function VerdictCard({ recommendation, generatedAt, demoMode }: VerdictCardProps) {
+export function VerdictCard({
+  recommendation,
+  generatedAt,
+  demoMode,
+  actionLine,
+}: VerdictCardProps) {
   const isDegraded = recommendation.confidence === "degraded";
   const isCloseCall = recommendation.confidence === "close_call";
 
@@ -78,6 +93,7 @@ export function VerdictCard({ recommendation, generatedAt, demoMode }: VerdictCa
 
       <h2
         id="verdict-heading"
+        tabIndex={-1}
         className="m-0 text-2xl font-bold leading-snug tracking-tight tabular-nums"
         style={{
           color: isDegraded ? "var(--color-warn-ink)" : "var(--color-ink)",
@@ -98,38 +114,49 @@ export function VerdictCard({ recommendation, generatedAt, demoMode }: VerdictCa
       >
         {recommendation.rationale}
       </p>
-      {recommendation.alertJudgment && (
-        <p className="m-0 text-sm">
-          {(() => {
-            const judgment = recommendation.alertJudgment;
-            switch (judgment.status) {
-              case "assessed":
-                return `Jev (TypeSafe): ${Math.round(judgment.probability * 100)}% model probability that the matched notices describe a disruption. This is not the chance of arriving on time.`;
-              case "feed_degraded":
-                return "TTC alerts are stale or unavailable. Confidence is reduced; Jev did not assess these alerts.";
-              case "off":
-                return "Jev (TypeSafe) is off. Confidence uses route estimates and observed feed conditions only.";
-              case "unavailable":
-                return "Jev assessment unavailable for the matching live TTC alert. Showing the baseline recommendation.";
-              case "no_alert":
-                return "Jev was not called: no live TTC alert matched this route.";
-            }
-          })()}
-        </p>
-      )}
+      {actionLine ? <p className="m-0 text-base font-semibold tabular-nums">{actionLine}</p> : null}
+      {recommendation.alertJudgment &&
+        recommendation.alertJudgment.status !== "off" &&
+        recommendation.alertJudgment.status !== "no_alert" && (
+          <details className="wow-details text-sm">
+            <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center font-medium">
+              About the TTC alert check
+            </summary>
+            <p className="m-0">
+              {(() => {
+                const judgment = recommendation.alertJudgment;
+                switch (judgment.status) {
+                  case "assessed":
+                    return `A TTC alert matches this route. Our alert check estimates a ${Math.round(judgment.probability * 100)}% chance it describes a real disruption; it does not change the times or ranking.`;
+                  case "feed_degraded":
+                    return "TTC alerts are stale or unavailable, so confidence is reduced.";
+                  case "off":
+                    return "Jev (TypeSafe) is off. Confidence uses route estimates and observed feed conditions only.";
+                  case "unavailable":
+                    return "We could not assess the matching TTC alert. Showing the baseline recommendation.";
+                  case "no_alert":
+                    return "Jev was not called: no live TTC alert matched this route.";
+                }
+              })()}
+            </p>
+          </details>
+        )}
 
       {recommendation.tradeOffs.length > 0 ? (
-        <ul
-          className="m-0 mt-1 flex list-none flex-col gap-1 border-t p-0 pt-2.5 text-sm"
-          style={{
-            borderColor: isDegraded ? "var(--color-warn-border)" : "var(--color-rule)",
-            color: isDegraded ? "var(--color-warn-ink)" : "var(--color-accent-soft-ink)",
-          }}
-        >
-          {recommendation.tradeOffs.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
+        <>
+          <h3 className="m-0 mt-1 text-sm font-bold">Why not the others</h3>
+          <ul
+            className="m-0 mt-1 flex list-none flex-col gap-1 border-t p-0 pt-2.5 text-sm"
+            style={{
+              borderColor: isDegraded ? "var(--color-warn-border)" : "var(--color-rule)",
+              color: isDegraded ? "var(--color-warn-ink)" : "var(--color-accent-soft-ink)",
+            }}
+          >
+            {recommendation.tradeOffs.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </>
       ) : null}
     </article>
   );

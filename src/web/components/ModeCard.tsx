@@ -25,6 +25,7 @@ interface ModeCardProps {
   score: ModeScore | undefined;
   recommended: boolean;
   departureTime: string;
+  deltaMinutes?: number | null;
 }
 
 function ModeIcon({ mode }: { mode: TravelMode }) {
@@ -112,7 +113,13 @@ function summarizeBreakdown(estimate: ModeEstimate): string {
   return "Door-to-door estimate";
 }
 
-export function ModeCard({ estimate, score, recommended, departureTime }: ModeCardProps) {
+export function ModeCard({
+  estimate,
+  score,
+  recommended,
+  departureTime,
+  deltaMinutes,
+}: ModeCardProps) {
   const freshness = formatFreshnessBadge(estimate.freshness);
   const isAvailable =
     estimate.status === "available" &&
@@ -136,6 +143,7 @@ export function ModeCard({ estimate, score, recommended, departureTime }: ModeCa
 
   return (
     <li
+      id={`mode-${estimate.mode}`}
       data-testid={`mode-card-${estimate.mode}`}
       className="flex flex-col gap-2.5 rounded-2xl border p-4"
       style={{
@@ -164,9 +172,17 @@ export function ModeCard({ estimate, score, recommended, departureTime }: ModeCa
 
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-base font-bold" style={{ color: "var(--color-ink)" }}>
+              <h4 className="m-0 text-base font-bold" style={{ color: "var(--color-ink)" }}>
                 {MODE_LABELS[estimate.mode]}
-              </span>
+              </h4>
+              {deltaMinutes ? (
+                <span
+                  className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                  style={{ backgroundColor: "var(--color-paper-2)", color: "var(--color-ink-2)" }}
+                >
+                  +{Math.round(deltaMinutes)} min vs. recommended
+                </span>
+              ) : null}
 
               {recommended ? (
                 <span
@@ -221,8 +237,8 @@ export function ModeCard({ estimate, score, recommended, departureTime }: ModeCa
       {estimate.mode === "transit" && isAvailable && (
         <p className="m-0 text-sm">
           {boarding?.departureTime
-            ? `Itinerary departure: ${formatBoardingTime(boarding.departureTime)}${boarding.stopName ? ` from ${boarding.stopName}` : ""} (provider time, not guaranteed).`
-            : "Next departure unavailable."}
+            ? `Catch the ${formatBoardingTime(boarding.departureTime)}${boarding.stopName ? ` from ${boarding.stopName}` : ""}.`
+            : "Boarding time unavailable for this itinerary."}
         </p>
       )}
 
@@ -277,7 +293,7 @@ export function ModeCard({ estimate, score, recommended, departureTime }: ModeCa
                 className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-1.5 text-sm font-medium"
                 style={{ color: "var(--color-ink-2)" }}
               >
-                <span>Trip details</span>
+                <span>{MODE_LABELS[estimate.mode]} trip details</span>
                 <ChevronDown className="wow-chevron h-4 w-4 shrink-0" aria-hidden="true" />
               </summary>
               <ul
@@ -307,7 +323,7 @@ export function ModeCard({ estimate, score, recommended, departureTime }: ModeCa
                     className="text-xs"
                     style={{ color: "var(--color-muted)" }}
                   >
-                    Note: {penalty.reason}
+                    Ranking adjustment +{penalty.minutes} min: {penalty.reason}
                   </li>
                 ))}
               </ul>
@@ -329,7 +345,7 @@ export function ModeCard({ estimate, score, recommended, departureTime }: ModeCa
               rel="noopener noreferrer"
               className="wow-btn-quiet inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-medium no-underline"
             >
-              <span>Open in Maps</span>
+              <span>Open {MODE_LABELS[estimate.mode]} in Maps (new tab)</span>
               <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             </a>
           ) : null}

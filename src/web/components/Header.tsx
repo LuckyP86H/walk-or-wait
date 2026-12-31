@@ -18,7 +18,7 @@ export function Header({ theme, onToggleTheme }: HeaderProps) {
         paddingTop: "env(safe-area-inset-top, 0px)",
       }}
     >
-      <div className="mx-auto flex min-h-[60px] max-w-[42.5rem] items-center justify-between gap-3 px-4">
+      <div className="mx-auto flex min-h-[52px] max-w-[42.5rem] items-center justify-between gap-3 px-4">
         <div className="flex min-w-0 items-center gap-2">
           <Route
             className="h-6 w-6 shrink-0"
@@ -36,17 +36,15 @@ export function Header({ theme, onToggleTheme }: HeaderProps) {
         <button
           type="button"
           onClick={onToggleTheme}
-          aria-pressed={isDark}
           aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
           data-testid="theme-toggle"
-          className="wow-btn-secondary inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-medium"
+          className="wow-btn-secondary inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full"
         >
           {isDark ? (
             <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
           ) : (
             <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
           )}
-          <span>{isDark ? "Light" : "Dark"}</span>
         </button>
       </div>
     </header>

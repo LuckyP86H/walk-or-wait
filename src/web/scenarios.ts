@@ -16,7 +16,7 @@ export const QUICK_SCENARIOS: readonly QuickScenario[] = [
   {
     id: "ttc-short",
     testId: "quick-scenario-ttc-short",
-    label: "TTC short wait",
+    label: "Union → Eaton Centre",
     origin: {
       label: "Union Station, Toronto",
       placeId: "demo-union-station",
@@ -31,7 +31,7 @@ export const QUICK_SCENARIOS: readonly QuickScenario[] = [
   {
     id: "ttc-bunched",
     testId: "quick-scenario-ttc-bunched",
-    label: "Bunched streetcar",
+    label: "King & Spadina → Yonge-Dundas",
     origin: {
       label: "King & Spadina, Toronto",
       placeId: "demo-king-spadina",
@@ -46,7 +46,7 @@ export const QUICK_SCENARIOS: readonly QuickScenario[] = [
   {
     id: "go-suburban",
     testId: "quick-scenario-go-suburban",
-    label: "GO vs Drive",
+    label: "Union → Square One",
     origin: {
       label: "Union Station, Toronto",
       placeId: "demo-union-station",
@@ -61,7 +61,7 @@ export const QUICK_SCENARIOS: readonly QuickScenario[] = [
   {
     id: "viva-corridor",
     testId: "quick-scenario-viva-corridor",
-    label: "VIVA vs Drive",
+    label: "Finch → Vaughan MC",
     origin: {
       label: "Finch Station, North York",
       placeId: "demo-finch-station",
@@ -76,7 +76,7 @@ export const QUICK_SCENARIOS: readonly QuickScenario[] = [
   {
     id: "ttc-degraded",
     testId: "quick-scenario-ttc-degraded",
-    label: "Degraded TTC feed",
+    label: "St. George → Bloor-Yonge",
     origin: {
       label: "St. George Station, Toronto",
       placeId: "demo-st-george",
@@ -142,5 +142,8 @@ export function formatFreshnessBadge(freshness: FeedFreshness): {
   if (freshness.status === "estimated") {
     return { label: "Estimated", tone: "warn" };
   }
-  return { label: "Live", tone: "live" };
+  return {
+    label: freshness.ageSec > 90 ? `Live · ${Math.round(freshness.ageSec / 60)}m old` : "Live",
+    tone: "live",
+  };
 }

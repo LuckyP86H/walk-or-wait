@@ -144,24 +144,32 @@ export function ErrorPanel({ error, onRetry, onEditTrip }: ErrorPanelProps) {
       <div className="flex items-start gap-3">
         <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
         <div className="min-w-0">
-          <h2 className="m-0 text-lg font-bold">Could not compare travel options</h2>
+          <h2 id="error-heading" tabIndex={-1} className="m-0 text-lg font-bold">
+            Could not compare travel options
+          </h2>
           <p className="m-0 mt-1 max-w-[56ch] text-sm leading-relaxed">{error.message}</p>
           <p className="m-0 mt-1 text-sm">
             Your starting point and destination are kept above so you can retry without retyping.
+            {error.retryAfterSec ? ` Please wait about ${error.retryAfterSec} seconds.` : ""}
+            {error.requestId ? (
+              <span className="block text-xs opacity-80">Ref: {error.requestId}</span>
+            ) : null}
           </p>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={onRetry}
-          data-testid="retry-btn"
-          className="wow-btn-secondary inline-flex min-h-[44px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium"
-        >
-          <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Try again</span>
-        </button>
+        {error.retryable ? (
+          <button
+            type="button"
+            onClick={onRetry}
+            data-testid="retry-btn"
+            className="wow-btn-secondary inline-flex min-h-[44px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium"
+          >
+            <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Try again</span>
+          </button>
+        ) : null}
 
         <button
           type="button"
@@ -186,14 +194,13 @@ export function IdlePrompt() {
       }}
     >
       <h2 className="m-0 text-lg font-bold" style={{ textWrap: "balance" }}>
-        Ready to compare
+        Your options will appear here
       </h2>
       <p
         className="m-0 max-w-[58ch] text-sm leading-relaxed"
         style={{ color: "var(--color-ink-2)", textWrap: "pretty" }}
       >
-        Enter a GTA starting point and destination above, or pick an example trip, to see whether
-        walking, waiting for transit, or driving makes the most sense right now.
+        Walk, transit, and drive side by side — with the trade-offs spelled out.
       </p>
     </div>
   );

@@ -1,4 +1,4 @@
-import { ArrowUpDown, Loader2, LocateFixed, X } from "lucide-react";
+import { ArrowUpDown, Check, Loader2, LocateFixed, MapPin, X } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -29,8 +29,12 @@ interface PlaceComboboxProps {
   disabled: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
   describedBy: string;
+  resolved: boolean;
+  enterKeyHint: "next" | "search";
   onTextChange: (nextText: string) => void;
   onSelectPlace: (place: PlaceRef) => void;
+  onAfterSelect: () => void;
+  onResolveError: (message: string) => void;
   onClear: () => void;
 }
 
@@ -51,8 +55,12 @@ function PlaceCombobox({
   disabled,
   inputRef,
   describedBy,
+  resolved,
+  enterKeyHint,
   onTextChange,
   onSelectPlace,
+  onAfterSelect,
+  onResolveError,
   onClear,
 }: PlaceComboboxProps) {
   const listboxId = useId();
@@ -60,6 +68,9 @@ function PlaceCombobox({
   const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [status, setStatus] = useState<"idle" | "empty" | "error" | "resolving">("idle");
+  const generationRef = useRef(0);
+  const blurTimerRef = useRef<number | null>(null);
   const sessionTokenRef = useRef<string>(createSessionToken());
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<number | null>(null);
@@ -72,6 +83,14 @@ function PlaceCombobox({
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (open && activeIndex >= 0) {
+      document
+        .getElementById(`${listboxId}-option-${activeIndex}`)
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, activeIndex, listboxId]);
 
   function runAutocomplete(query: string) {
     if (debounceRef.current !== null) {
@@ -89,6 +108,7 @@ function PlaceCombobox({
     }
 
     setLoadingSuggestions(true);
+    setStatus("idle");
     debounceRef.current = window.setTimeout(async () => {
       const controller = new AbortController();
       abortRef.current = controller;
@@ -109,13 +129,17 @@ function PlaceCombobox({
         setActiveIndex(-1);
       } else {
         setSuggestions([]);
-        setOpen(false);
+        setOpen(true);
+        setStatus(result.ok ? "empty" : "error");
         setActiveIndex(-1);
       }
     }, 200);
   }
 
   async function chooseSuggestion(suggestion: PlaceSuggestion) {
+    if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+    abortRef.current?.abort();
+    const generation = ++generationRef.current;
     setOpen(false);
     setActiveIndex(-1);
     setSuggestions([]);
@@ -127,9 +151,11 @@ function PlaceCombobox({
         coords: suggestion.coords,
       });
       sessionTokenRef.current = createSessionToken();
+      onAfterSelect();
       return;
     }
 
+    setStatus("resolving");
     onTextChange(suggestion.label);
     const resolved = await resolvePlace({
       placeId: suggestion.placeId,
@@ -137,9 +163,15 @@ function PlaceCombobox({
       label: suggestion.label,
     });
     sessionTokenRef.current = createSessionToken();
-
+    if (generation !== generationRef.current) return;
+    setStatus("idle");
     if (resolved.ok) {
       onSelectPlace(resolved.data.place);
+      onAfterSelect();
+    } else {
+      onResolveError(
+        `Could not confirm "${suggestion.label}". Pick another suggestion or try again.`,
+      );
     }
   }
 
@@ -188,6 +220,10 @@ function PlaceCombobox({
           type="text"
           role="combobox"
           autoComplete="off"
+          autoCapitalize="words"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint={enterKeyHint}
           aria-autocomplete="list"
           aria-expanded={open}
           aria-controls={listboxId}
@@ -199,11 +235,14 @@ function PlaceCombobox({
           placeholder={placeholder}
           data-testid={testId}
           onChange={(event) => {
+            generationRef.current += 1;
+            setStatus("idle");
             const nextText = event.target.value;
             onTextChange(nextText);
             runAutocomplete(nextText);
           }}
           onFocus={() => {
+            if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
             if (suggestions.length > 0) {
               setOpen(true);
             } else if (value.trim().length >= 2) {
@@ -211,16 +250,23 @@ function PlaceCombobox({
             }
           }}
           onBlur={() => {
-            window.setTimeout(() => {
+            blurTimerRef.current = window.setTimeout(() => {
               setOpen(false);
               setActiveIndex(-1);
             }, 140);
           }}
           onKeyDown={handleKeyDown}
-          className="wow-input min-h-[48px] w-full rounded-xl py-2.5 pl-3 pr-12 text-base leading-snug"
+          className={`wow-input min-h-[48px] w-full rounded-xl py-2.5 pr-12 text-base leading-snug ${resolved ? "pl-10" : "pl-3"}`}
         />
 
-        {loadingSuggestions ? (
+        {resolved && !loadingSuggestions && status !== "resolving" ? (
+          <Check
+            className="pointer-events-none absolute left-3 h-4 w-4"
+            style={{ color: "var(--color-accent)" }}
+            aria-hidden="true"
+          />
+        ) : null}
+        {loadingSuggestions || status === "resolving" ? (
           <Loader2
             className="pointer-events-none absolute right-3.5 h-4 w-4 animate-spin"
             style={{ color: "var(--color-muted)" }}
@@ -245,13 +291,24 @@ function PlaceCombobox({
         ) : null}
       </div>
 
-      {open && suggestions.length > 0 ? (
+      {open && (suggestions.length > 0 || status === "empty" || status === "error") ? (
         <div
           id={listboxId}
           role="listbox"
           aria-label={`${label} suggestions`}
           className="wow-listbox absolute left-0 right-0 top-[calc(100%+4px)] z-20 max-h-60 overflow-y-auto rounded-xl p-1"
         >
+          {suggestions.length === 0 ? (
+            <p
+              role="status"
+              className="m-0 px-3 py-2.5 text-sm"
+              style={{ color: "var(--color-muted)" }}
+            >
+              {status === "error"
+                ? "Could not load suggestions. Check your connection and keep typing to retry."
+                : `No GTA matches for "${value.trim()}". Try a station, intersection, or landmark.`}
+            </p>
+          ) : null}
           {suggestions.map((suggestion, index) => {
             const isActive = index === activeIndex;
             return (
@@ -261,6 +318,7 @@ function PlaceCombobox({
                 role="option"
                 tabIndex={-1}
                 aria-selected={isActive}
+                onMouseEnter={() => setActiveIndex(index)}
                 onMouseDown={(event) => {
                   event.preventDefault();
                 }}
@@ -275,14 +333,19 @@ function PlaceCombobox({
                 }}
                 className="flex min-h-[44px] cursor-pointer flex-col justify-center gap-0.5 rounded-lg px-3 py-2"
                 style={{
-                  backgroundColor: isActive ? "var(--color-paper-2)" : "transparent",
+                  backgroundColor: isActive ? "var(--color-accent-soft)" : "transparent",
                 }}
               >
                 <span
-                  className="text-sm font-medium leading-snug"
+                  className="flex items-center gap-1.5 text-sm font-medium leading-snug"
                   style={{ color: "var(--color-ink)" }}
                 >
-                  {suggestion.primaryText}
+                  <MapPin
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: "var(--color-muted)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{suggestion.primaryText}</span>
                 </span>
                 {suggestion.secondaryText ? (
                   <span className="text-xs leading-snug" style={{ color: "var(--color-muted)" }}>
@@ -417,6 +480,7 @@ export function TripSearch({
       <div className="flex flex-col gap-1">
         <h1
           id="planner-heading"
+          tabIndex={-1}
           className="m-0 text-[1.75rem] font-bold leading-tight tracking-tight sm:text-[1.875rem]"
           style={{ color: "var(--color-ink)", textWrap: "balance", overflowWrap: "break-word" }}
         >
@@ -426,7 +490,7 @@ export function TripSearch({
           className="m-0 max-w-[54ch] text-base"
           style={{ color: "var(--color-ink-2)", textWrap: "pretty" }}
         >
-          Compare walking, public transit, and driving across the GTA side by side.
+          Walk, transit, or drive — door to door, right now.
         </p>
       </div>
 
@@ -466,8 +530,14 @@ export function TripSearch({
                 disabled={isLoading}
                 inputRef={originInputRef}
                 describedBy="trip-form-feedback"
+                resolved={origin.place !== null}
+                enterKeyHint="next"
                 onTextChange={onOriginTextChange}
                 onSelectPlace={onOriginSelect}
+                onAfterSelect={() => {
+                  if (!destination.text) destinationInputRef.current?.focus();
+                }}
+                onResolveError={(m) => onLocationFeedback(m, true)}
                 onClear={() => onOriginTextChange("")}
               />
 
@@ -481,8 +551,16 @@ export function TripSearch({
                 disabled={isLoading}
                 inputRef={destinationInputRef}
                 describedBy="trip-form-feedback"
+                resolved={destination.place !== null}
+                enterKeyHint="search"
                 onTextChange={onDestinationTextChange}
                 onSelectPlace={onDestinationSelect}
+                onAfterSelect={() =>
+                  document
+                    .querySelector<HTMLButtonElement>('[data-testid="compare-submit"]')
+                    ?.focus()
+                }
+                onResolveError={(m) => onLocationFeedback(m, true)}
                 onClear={() => onDestinationTextChange("")}
               />
             </div>
@@ -551,9 +629,9 @@ export function TripSearch({
 
       <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
         <legend className="mb-2 text-sm font-medium" style={{ color: "var(--color-ink-2)" }}>
-          Try an example GTA trip
+          Try an example — tap to compare instantly
         </legend>
-        <div className="flex flex-wrap gap-2">
+        <div className="wow-scroll-row -mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
           {QUICK_SCENARIOS.map((scenario) => {
             const isActive = activeScenarioId === scenario.id;
             return (
@@ -561,11 +639,11 @@ export function TripSearch({
                 key={scenario.id}
                 type="button"
                 disabled={isLoading}
-                aria-pressed={isActive}
                 data-testid={scenario.testId}
                 onClick={() => onSelectScenario(scenario)}
-                className="wow-chip inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium"
+                className="wow-chip inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-medium"
               >
+                {isActive ? <Check className="h-4 w-4" aria-hidden="true" /> : null}
                 {scenario.label}
               </button>
             );

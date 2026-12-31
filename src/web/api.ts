@@ -36,9 +36,21 @@ async function postJson<TRequest, TResponse>(
         Accept: "application/json",
       },
       body: JSON.stringify(payload),
-      ...(signal ? { signal } : {}),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+        : AbortSignal.timeout(20_000),
     });
   } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      return {
+        ok: false,
+        error: {
+          code: "UPSTREAMS_UNAVAILABLE",
+          message: "That took too long. Check your connection and try again.",
+          retryable: true,
+        },
+      };
+    }
     if (err instanceof DOMException && err.name === "AbortError") {
       return {
         ok: false,
