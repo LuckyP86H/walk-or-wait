@@ -28,11 +28,12 @@ export function DemoModeBanner() {
 
 interface DegradedBannerProps {
   notices: string[];
+  demoMode?: boolean;
   onRefresh: () => void;
   isLoading: boolean;
 }
 
-export function DegradedBanner({ notices, onRefresh, isLoading }: DegradedBannerProps) {
+export function DegradedBanner({ notices, demoMode, onRefresh, isLoading }: DegradedBannerProps) {
   if (notices.length === 0) {
     return null;
   }
@@ -51,7 +52,11 @@ export function DegradedBanner({ notices, onRefresh, isLoading }: DegradedBanner
       <div className="flex items-start gap-2.5">
         <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
         <div className="flex min-w-0 flex-col gap-1">
-          <p className="m-0 text-sm font-bold">Some live transit or traffic data is limited</p>
+          <p className="m-0 text-sm font-bold">
+            {demoMode
+              ? "Some simulated data is limited"
+              : "Some live transit or traffic data is limited"}
+          </p>
           <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
             {notices.map((notice) => (
               <li key={notice}>{notice}</li>
@@ -68,7 +73,7 @@ export function DegradedBanner({ notices, onRefresh, isLoading }: DegradedBanner
           className="wow-btn-secondary inline-flex min-h-[44px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium"
         >
           <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Refresh live data</span>
+          <span>{demoMode ? "Refresh sample" : "Refresh live data"}</span>
         </button>
       </div>
     </div>

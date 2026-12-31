@@ -271,7 +271,13 @@ export function App() {
     void executeCompare(scenario.origin, scenario.destination);
   }
 
+  function clearStaleResult() {
+    activeAbortRef.current?.abort();
+    setView({ status: "idle" });
+  }
+
   function handleSwap() {
+    clearStaleResult();
     setOrigin(destination);
     setDestination(origin);
     setActiveScenarioId(null);
@@ -330,21 +336,25 @@ export function App() {
           originInputRef={originInputRef}
           destinationInputRef={destinationInputRef}
           onOriginTextChange={(text) => {
+            clearStaleResult();
             setOrigin({ text, place: null });
             setActiveScenarioId(null);
             setInvalidField(null);
           }}
           onDestinationTextChange={(text) => {
+            clearStaleResult();
             setDestination({ text, place: null });
             setActiveScenarioId(null);
             setInvalidField(null);
           }}
           onOriginSelect={(place) => {
+            clearStaleResult();
             setOrigin({ text: place.label, place });
             setActiveScenarioId(null);
             setInvalidField(null);
           }}
           onDestinationSelect={(place) => {
+            clearStaleResult();
             setDestination({ text: place.label, place });
             setActiveScenarioId(null);
             setInvalidField(null);
@@ -353,6 +363,7 @@ export function App() {
           onSubmit={() => void handleSubmit()}
           onSelectScenario={handleSelectScenario}
           onLocationResolved={(place) => {
+            clearStaleResult();
             setOrigin({ text: place.label, place });
             setActiveScenarioId(null);
             setInvalidField(null);
@@ -408,6 +419,7 @@ export function App() {
               {activeResponse.degradedNotices.length > 0 ? (
                 <DegradedBanner
                   notices={activeResponse.degradedNotices}
+                  demoMode={activeResponse.demoMode}
                   onRefresh={handleRefresh}
                   isLoading={false}
                 />
@@ -415,7 +427,7 @@ export function App() {
 
               <VerdictCard
                 recommendation={activeResponse.recommendation}
-                generatedAt={activeResponse.departureTime}
+                generatedAt={activeResponse.generatedAt}
                 demoMode={activeResponse.demoMode}
               />
 
@@ -439,7 +451,7 @@ export function App() {
                       estimate={estimate}
                       score={score}
                       recommended={activeResponse.recommendation.recommendedMode === estimate.mode}
-                      generatedAt={activeResponse.generatedAt}
+                      departureTime={activeResponse.departureTime}
                     />
                   );
                 })}

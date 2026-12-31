@@ -24,7 +24,7 @@ interface ModeCardProps {
   estimate: ModeEstimate;
   score: ModeScore | undefined;
   recommended: boolean;
-  generatedAt: string;
+  departureTime: string;
 }
 
 function ModeIcon({ mode }: { mode: TravelMode }) {
@@ -112,7 +112,7 @@ function summarizeBreakdown(estimate: ModeEstimate): string {
   return "Door-to-door estimate";
 }
 
-export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCardProps) {
+export function ModeCard({ estimate, score, recommended, departureTime }: ModeCardProps) {
   const freshness = formatFreshnessBadge(estimate.freshness);
   const isAvailable =
     estimate.status === "available" &&
@@ -204,7 +204,7 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
                 {formatMinutes(estimate.doorToDoorMinutes)}
               </span>
               <span className="block text-xs" style={{ color: "var(--color-muted)" }}>
-                {formatArrivalClock(estimate.doorToDoorMinutes, generatedAt)}
+                {formatArrivalClock(estimate.doorToDoorMinutes, departureTime)}
               </span>
             </>
           ) : (

@@ -267,10 +267,12 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
         : undefined;
   if (cost !== undefined) {
     highlights.push(`Your estimate: CAD $${cost.toFixed(2)}`);
-    if (cost > 0 && options.minutesPerDollar)
+    const costPenalty =
+      cost > 0 && options.minutesPerDollar ? roundMinutes(cost * options.minutesPerDollar) : 0;
+    if (costPenalty > 0)
       penalties.push({
         code: "TRIP_COST",
-        minutes: roundMinutes(cost * options.minutesPerDollar),
+        minutes: costPenalty,
         reason: `${MODE_DISPLAY_NAME[estimate.mode]} costs CAD $${cost.toFixed(2)} at your entered price`,
       });
   }
@@ -278,10 +280,14 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
     estimate.mode === "walk"
       ? rawMinutes
       : estimate.legs.reduce((n, leg) => n + (leg.kind === "walk" ? leg.durationMinutes : 0), 0);
-  if (walking > 0 && options.weatherWalkingWeight)
+  const weatherPenalty =
+    walking > 0 && options.weatherWalkingWeight
+      ? roundMinutes(walking * options.weatherWalkingWeight)
+      : 0;
+  if (weatherPenalty > 0)
     penalties.push({
       code: "WEATHER_PREFERENCE",
-      minutes: roundMinutes(walking * options.weatherWalkingWeight),
+      minutes: weatherPenalty,
       reason: `${MODE_DISPLAY_NAME[estimate.mode]} includes outdoor walking you prefer to avoid in this weather`,
     });
   const penaltyTotal = penalties.reduce((sum, penalty) => sum + penalty.minutes, 0);
@@ -311,7 +317,7 @@ function buildTradeOffLine(
   }
 
   const rawDiff = Math.round(other.rawMinutes - winner.rawMinutes);
-  const firstPenalty = other.penalties[0];
+  const firstPenalty = [...other.penalties].sort((a, b) => b.minutes - a.minutes)[0];
 
   if (rawDiff > 1) {
     const extra = firstPenalty ? `, and ${lowerFirst(firstPenalty.reason)}` : "";
@@ -352,7 +358,7 @@ function buildRecommendationCopy(
   } else {
     const runnerNameLower = MODE_DISPLAY_NAME[runnerUp.mode].toLowerCase();
     const rawSaved = Math.round(runnerUp.rawMinutes - winnerRaw);
-    const runnerPenalty = runnerUp.penalties[0];
+    const runnerPenalty = [...runnerUp.penalties].sort((a, b) => b.minutes - a.minutes)[0];
 
     if (closeCall) {
       if (runnerPenalty) {

@@ -32,6 +32,11 @@ function checkRateLimit(clientKey: string, maxPerMinute: number, nowMs: number):
     return null;
   }
   const cutoff = nowMs - RATE_WINDOW_MS;
+  if (rateBuckets.size > 1000) {
+    for (const [key, stamps] of rateBuckets) {
+      if (stamps.every((timestamp) => timestamp <= cutoff)) rateBuckets.delete(key);
+    }
+  }
   const recent = (rateBuckets.get(clientKey) ?? []).filter((timestamp) => timestamp > cutoff);
   if (recent.length >= maxPerMinute) {
     const oldest = recent[0] ?? nowMs;
@@ -82,7 +87,11 @@ async function parseJsonBody(
   requestId: string,
 ): Promise<{ ok: true; data: unknown } | { ok: false; error: ApiError }> {
   try {
-    const data: unknown = await c.req.json();
+    const contentType = c.req.header("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) throw new Error("content-type");
+    const text = await c.req.text();
+    if (text.length > 16_384) throw new Error("body too large");
+    const data: unknown = JSON.parse(text);
     return { ok: true, data };
   } catch {
     return {
@@ -101,6 +110,26 @@ export const app = new Hono<{ Bindings: WorkerEnv }>();
 
 app.use("/api/*", async (c, next) => {
   applySecurityHeaders(c);
+  if (c.req.method === "POST") {
+    const origin = c.req.header("origin");
+    let originHost: string | null = null;
+    try {
+      originHost = origin ? new URL(origin).host : null;
+    } catch {
+      originHost = "invalid";
+    }
+    if (origin && originHost !== new URL(c.req.url).host) {
+      return c.json(
+        {
+          code: "FORBIDDEN",
+          message: "Cross-origin requests are not allowed.",
+          retryable: false,
+          requestId: crypto.randomUUID(),
+        },
+        403,
+      );
+    }
+  }
 
   if (c.req.path !== "/api/health") {
     const configuredMax = Number(c.env.RATE_LIMIT_MAX_PER_MIN);
