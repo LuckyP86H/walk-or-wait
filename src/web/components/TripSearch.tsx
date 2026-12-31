@@ -631,7 +631,7 @@ export function TripSearch({
         <legend className="mb-2 text-sm font-medium" style={{ color: "var(--color-ink-2)" }}>
           Try an example — tap to compare instantly
         </legend>
-        <div className="wow-scroll-row -mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
+        <div className="flex flex-wrap gap-2">
           {QUICK_SCENARIOS.map((scenario) => {
             const isActive = activeScenarioId === scenario.id;
             return (

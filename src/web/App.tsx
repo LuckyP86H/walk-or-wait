@@ -211,7 +211,11 @@ export function App() {
     return { ok: true, place: resolved.data.place };
   }
 
-  async function executeCompare(originRef: PlaceRef, destinationRef: PlaceRef) {
+  async function executeCompare(
+    originRef: PlaceRef,
+    destinationRef: PlaceRef,
+    retainResult = false,
+  ) {
     activeAbortRef.current?.abort();
     const valid = comparePreferencesSchema.safeParse(preferences);
     if (!valid.success) {
@@ -227,7 +231,7 @@ export function App() {
     activeAbortRef.current = controller;
 
     setInvalidField(null);
-    const hadResponse = view.status === "result" || view.status === "degraded";
+    const hadResponse = retainResult && (view.status === "result" || view.status === "degraded");
     if (hadResponse) setRefreshing(true);
     else setView({ status: "loading" });
 
@@ -405,7 +409,7 @@ export function App() {
 
   function handleRefresh() {
     if (origin.place && destination.place) {
-      void executeCompare(origin.place, destination.place);
+      void executeCompare(origin.place, destination.place, true);
     } else {
       void handleSubmit();
     }
