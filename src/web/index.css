@@ -1,0 +1,314 @@
+@import "tailwindcss";
+
+/*
+ * Walk-or-Wait Design System Tokens (100% sRGB in-gamut OKLCH)
+ * Strictly TWO themes: Light (daytime glare-resistant) + Dark (evening low-light).
+ * Contrast mathematically verified >= 4.5:1 text / >= 3.0:1 borders & focus rings.
+ */
+:root {
+  color-scheme: light dark;
+
+  --font-sans:
+    "IBM Plex Sans", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Light theme surfaces & inks (anchor hue 240) */
+  --color-paper: oklch(98.2% 0.005 240);
+  --color-paper-2: oklch(94.6% 0.008 240);
+  --color-paper-3: oklch(91.2% 0.01 240);
+  --color-ink: oklch(20.5% 0.014 240);
+  --color-ink-2: oklch(40.5% 0.015 240);
+  --color-muted: oklch(49.5% 0.014 240);
+  --color-rule: oklch(86% 0.011 240);
+  --color-field-border: oklch(55.5% 0.015 240);
+
+  /* Accent: Wayfinding Pine (signal hue 160) */
+  --color-accent: oklch(46.5% 0.095 160);
+  --color-accent-hover: oklch(40.5% 0.082 160);
+  --color-accent-ink: oklch(98.5% 0.005 160);
+  --color-accent-soft: oklch(94.2% 0.025 160);
+  --color-accent-soft-ink: oklch(35.5% 0.072 160);
+  --color-focus: oklch(49% 0.1 160);
+
+  /* Semantic warning & error */
+  --color-warn-bg: oklch(95.5% 0.036 84);
+  --color-warn-ink: oklch(38.5% 0.082 72);
+  --color-warn-border: oklch(58% 0.102 72);
+
+  --color-error-bg: oklch(95.2% 0.018 24);
+  --color-error-ink: oklch(42.5% 0.135 24);
+  --color-error-border: oklch(52% 0.155 24);
+
+  /* Motion */
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --shadow-dropdown: 0 8px 20px oklch(20.5% 0.014 240 / 0.12);
+}
+
+[data-theme="dark"] {
+  --color-paper: oklch(19.5% 0.012 240);
+  --color-paper-2: oklch(23.8% 0.013 240);
+  --color-paper-3: oklch(27.8% 0.014 240);
+  --color-ink: oklch(94.5% 0.008 240);
+  --color-ink-2: oklch(81.5% 0.011 240);
+  --color-muted: oklch(71.5% 0.013 240);
+  --color-rule: oklch(36.5% 0.014 240);
+  --color-field-border: oklch(58.5% 0.015 240);
+
+  --color-accent: oklch(75.5% 0.11 160);
+  --color-accent-hover: oklch(81% 0.102 160);
+  --color-accent-ink: oklch(18.5% 0.028 160);
+  --color-accent-soft: oklch(29.5% 0.042 160);
+  --color-accent-soft-ink: oklch(86.5% 0.085 160);
+  --color-focus: oklch(77.5% 0.118 160);
+
+  --color-warn-bg: oklch(29.5% 0.042 78);
+  --color-warn-ink: oklch(88% 0.095 82);
+  --color-warn-border: oklch(70.5% 0.102 78);
+
+  --color-error-bg: oklch(29% 0.048 24);
+  --color-error-ink: oklch(86.5% 0.068 24);
+  --color-error-border: oklch(69% 0.14 24);
+
+  --shadow-dropdown: 0 0 0 1px var(--color-rule);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --color-paper: oklch(19.5% 0.012 240);
+    --color-paper-2: oklch(23.8% 0.013 240);
+    --color-paper-3: oklch(27.8% 0.014 240);
+    --color-ink: oklch(94.5% 0.008 240);
+    --color-ink-2: oklch(81.5% 0.011 240);
+    --color-muted: oklch(71.5% 0.013 240);
+    --color-rule: oklch(36.5% 0.014 240);
+    --color-field-border: oklch(58.5% 0.015 240);
+
+    --color-accent: oklch(75.5% 0.11 160);
+    --color-accent-hover: oklch(81% 0.102 160);
+    --color-accent-ink: oklch(18.5% 0.028 160);
+    --color-accent-soft: oklch(29.5% 0.042 160);
+    --color-accent-soft-ink: oklch(86.5% 0.085 160);
+    --color-focus: oklch(77.5% 0.118 160);
+
+    --color-warn-bg: oklch(29.5% 0.042 78);
+    --color-warn-ink: oklch(88% 0.095 82);
+    --color-warn-border: oklch(70.5% 0.102 78);
+
+    --color-error-bg: oklch(29% 0.048 24);
+    --color-error-ink: oklch(86.5% 0.068 24);
+    --color-error-border: oklch(69% 0.14 24);
+
+    --shadow-dropdown: 0 0 0 1px var(--color-rule);
+  }
+}
+
+html {
+  overflow-x: clip;
+  font-size: 100%;
+  scroll-padding-top: 4.75rem;
+  scrollbar-color: var(--color-rule) var(--color-paper);
+}
+
+body {
+  margin: 0;
+  overflow-x: clip;
+  min-height: 100dvh;
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  line-height: 1.5;
+  font-synthesis: none;
+  caret-color: var(--color-accent);
+  -webkit-font-smoothing: antialiased;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+::selection {
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent-soft-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.wow-input {
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  border: 1px solid var(--color-field-border);
+  outline: 2px solid transparent;
+  outline-offset: -3px;
+  transition:
+    background-color var(--dur-micro) var(--ease-out),
+    border-color var(--dur-micro) var(--ease-out);
+}
+
+.wow-input::placeholder {
+  color: var(--color-muted);
+}
+
+@media (hover: hover) {
+  .wow-input:hover:not(:disabled) {
+    border-color: var(--color-ink-2);
+  }
+}
+
+.wow-input:focus-visible {
+  outline-color: var(--color-focus);
+  border-color: var(--color-ink);
+}
+
+.wow-input[aria-invalid="true"] {
+  border-color: var(--color-error-border);
+}
+
+.wow-btn-primary {
+  background-color: var(--color-accent);
+  color: var(--color-accent-ink);
+  transition:
+    background-color var(--dur-micro) var(--ease-out),
+    transform var(--dur-micro) var(--ease-out);
+}
+
+.wow-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .wow-btn-primary:hover:not(:disabled) {
+    background-color: var(--color-accent-hover);
+  }
+}
+
+.wow-btn-primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.wow-btn-secondary {
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  border: 1px solid var(--color-field-border);
+  transition:
+    background-color var(--dur-micro) var(--ease-out),
+    transform var(--dur-micro) var(--ease-out);
+}
+
+.wow-btn-secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .wow-btn-secondary:hover:not(:disabled) {
+    background-color: var(--color-paper-2);
+  }
+}
+
+.wow-btn-secondary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.wow-btn-quiet {
+  background-color: transparent;
+  color: var(--color-ink-2);
+  transition:
+    background-color var(--dur-micro) var(--ease-out),
+    color var(--dur-micro) var(--ease-out),
+    transform var(--dur-micro) var(--ease-out);
+}
+
+.wow-btn-quiet:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .wow-btn-quiet:hover:not(:disabled) {
+    background-color: var(--color-paper-3);
+    color: var(--color-ink);
+  }
+}
+
+.wow-btn-quiet:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.wow-chip {
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  border: 1px solid var(--color-rule);
+  transition:
+    background-color var(--dur-micro) var(--ease-out),
+    border-color var(--dur-micro) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .wow-chip:hover:not(:disabled) {
+    background-color: var(--color-paper-2);
+    border-color: var(--color-field-border);
+  }
+}
+
+.wow-chip[aria-pressed="true"] {
+  background-color: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent-soft-ink);
+}
+
+.wow-listbox {
+  background-color: var(--color-paper);
+  border: 1px solid var(--color-field-border);
+  box-shadow: var(--shadow-dropdown);
+}
+
+.wow-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.wow-chevron {
+  transition: transform var(--dur-micro) var(--ease-out);
+}
+
+.wow-details[open] .wow-chevron {
+  transform: rotate(180deg);
+}
+
+.wow-skeleton-pulse {
+  background-color: var(--color-paper-2);
+  animation: wow-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes wow-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-micro: 0.01ms;
+    --dur-short: 0.01ms;
+  }
+
+  .wow-skeleton-pulse {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
+}

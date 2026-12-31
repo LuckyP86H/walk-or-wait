@@ -1,0 +1,455 @@
+import { type Context, Hono } from "hono";
+import {
+  autocompleteRequestSchema,
+  compareRequestSchema,
+  formatZodApiError,
+  isWithinGtaBounds,
+  resolvePlaceRequestSchema,
+} from "../shared/schemas.ts";
+import type { ApiError, AutocompleteResponse, ResolvePlaceResponse } from "../shared/types.ts";
+import { isDemoMode, redactSensitiveText, type WorkerEnv } from "./env.ts";
+import { resolveDemoPlace, searchDemoPlaces } from "./providers/demo-fixtures.ts";
+import { fetchGoogleAutocomplete, fetchGooglePlaceDetails } from "./providers/google-maps.ts";
+import { executeCompare } from "./services/compare.ts";
+
+export type { WorkerEnv } from "./env.ts";
+
+const RATE_WINDOW_MS = 60_000;
+const DEFAULT_MAX_REQUESTS_PER_MINUTE = 120;
+const rateBuckets = new Map<string, number[]>();
+
+export function resetRateLimiter(): void {
+  rateBuckets.clear();
+}
+
+function checkRateLimit(clientKey: string, maxPerMinute: number, nowMs: number): number | null {
+  if (maxPerMinute <= 0) {
+    return null;
+  }
+  const cutoff = nowMs - RATE_WINDOW_MS;
+  const recent = (rateBuckets.get(clientKey) ?? []).filter((timestamp) => timestamp > cutoff);
+  if (recent.length >= maxPerMinute) {
+    const oldest = recent[0] ?? nowMs;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - nowMs) / 1000));
+    rateBuckets.set(clientKey, recent);
+    return retryAfterSec;
+  }
+  recent.push(nowMs);
+  rateBuckets.set(clientKey, recent);
+  return null;
+}
+
+function resolveClientKey(c: Context<{ Bindings: WorkerEnv }>): string {
+  const cfIp = c.req.header("cf-connecting-ip")?.trim();
+  if (cfIp) {
+    return cfIp;
+  }
+  const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  if (forwarded) {
+    return forwarded;
+  }
+  return "local-client";
+}
+
+function applySecurityHeaders(c: Context<{ Bindings: WorkerEnv }>): void {
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Cache-Control", "no-store");
+}
+
+function emitStructuredLog(entry: {
+  requestId: string;
+  route: string;
+  status: number;
+  durationMs: number;
+  demoMode: boolean;
+  degradedCount: number;
+  errorCode?: string;
+}): void {
+  console.info(JSON.stringify(entry));
+}
+
+async function parseJsonBody(
+  c: Context<{ Bindings: WorkerEnv }>,
+  requestId: string,
+): Promise<{ ok: true; data: unknown } | { ok: false; error: ApiError }> {
+  try {
+    const data: unknown = await c.req.json();
+    return { ok: true, data };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Request body must be valid JSON.",
+        retryable: false,
+        requestId,
+      },
+    };
+  }
+}
+
+export const app = new Hono<{ Bindings: WorkerEnv }>();
+
+app.use("/api/*", async (c, next) => {
+  applySecurityHeaders(c);
+
+  if (c.req.path !== "/api/health") {
+    const configuredMax = Number(c.env.RATE_LIMIT_MAX_PER_MIN);
+    const maxPerMinute =
+      Number.isFinite(configuredMax) && configuredMax > 0
+        ? configuredMax
+        : DEFAULT_MAX_REQUESTS_PER_MINUTE;
+    const retryAfterSec = checkRateLimit(resolveClientKey(c), maxPerMinute, Date.now());
+    if (retryAfterSec !== null) {
+      const requestId = crypto.randomUUID();
+      c.header("Retry-After", String(retryAfterSec));
+      const error: ApiError = {
+        code: "RATE_LIMITED",
+        message: "Too many requests. Please wait a moment before trying again.",
+        retryable: true,
+        requestId,
+        retryAfterSec,
+      };
+      return c.json(error, 429);
+    }
+  }
+
+  await next();
+  applySecurityHeaders(c);
+});
+
+app.get("/api/health", (c) => {
+  const demoMode = isDemoMode(c.env);
+  return c.json({
+    ok: true,
+    service: "walk-or-wait",
+    mode: demoMode ? "demo" : "live",
+    demoMode,
+    environment: c.env.ENVIRONMENT ?? "development",
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.post("/api/places/autocomplete", async (c) => {
+  const startedAt = Date.now();
+  const requestId = crypto.randomUUID();
+  const demoMode = isDemoMode(c.env);
+
+  const parsedJson = await parseJsonBody(c, requestId);
+  if (!parsedJson.ok) {
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/autocomplete",
+      status: 400,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 0,
+      errorCode: parsedJson.error.code,
+    });
+    return c.json(parsedJson.error, 400);
+  }
+
+  const validated = autocompleteRequestSchema.safeParse(parsedJson.data);
+  if (!validated.success) {
+    const apiError = formatZodApiError(validated.error, requestId);
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/autocomplete",
+      status: 400,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 0,
+      errorCode: apiError.code,
+    });
+    return c.json(apiError, 400);
+  }
+
+  if (demoMode) {
+    const payload: AutocompleteResponse = {
+      suggestions: searchDemoPlaces(validated.data.query),
+      demoMode: true,
+    };
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/autocomplete",
+      status: 200,
+      durationMs: Date.now() - startedAt,
+      demoMode: true,
+      degradedCount: 0,
+    });
+    return c.json(payload, 200);
+  }
+
+  const apiKey = c.env.GOOGLE_MAPS_API_KEY?.trim() ?? "";
+  const result = await fetchGoogleAutocomplete(validated.data, apiKey);
+  if (!result.ok) {
+    const status = result.code === "RATE_LIMITED" ? 429 : 503;
+    const error: ApiError = {
+      code: result.code === "RATE_LIMITED" ? "RATE_LIMITED" : "UPSTREAMS_UNAVAILABLE",
+      message:
+        result.code === "RATE_LIMITED"
+          ? "Place search is temporarily rate-limited. Please try again shortly."
+          : "Place search is temporarily unavailable. Please try again shortly.",
+      retryable: result.retryable,
+      requestId,
+      ...(status === 429 ? { retryAfterSec: 15 } : {}),
+    };
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/autocomplete",
+      status,
+      durationMs: Date.now() - startedAt,
+      demoMode: false,
+      degradedCount: 1,
+      errorCode: error.code,
+    });
+    return c.json(error, status);
+  }
+
+  const payload: AutocompleteResponse = {
+    suggestions: result.data,
+    demoMode: false,
+  };
+  emitStructuredLog({
+    requestId,
+    route: "/api/places/autocomplete",
+    status: 200,
+    durationMs: Date.now() - startedAt,
+    demoMode: false,
+    degradedCount: 0,
+  });
+  return c.json(payload, 200);
+});
+
+app.post("/api/places/resolve", async (c) => {
+  const startedAt = Date.now();
+  const requestId = crypto.randomUUID();
+  const demoMode = isDemoMode(c.env);
+
+  const parsedJson = await parseJsonBody(c, requestId);
+  if (!parsedJson.ok) {
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/resolve",
+      status: 400,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 0,
+      errorCode: parsedJson.error.code,
+    });
+    return c.json(parsedJson.error, 400);
+  }
+
+  const validated = resolvePlaceRequestSchema.safeParse(parsedJson.data);
+  if (!validated.success) {
+    const apiError = formatZodApiError(validated.error, requestId);
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/resolve",
+      status: 400,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 0,
+      errorCode: apiError.code,
+    });
+    return c.json(apiError, 400);
+  }
+
+  if (demoMode) {
+    const place = resolveDemoPlace(validated.data.placeId);
+    if (!place) {
+      const notFound: ApiError = {
+        code: "PLACE_NOT_FOUND",
+        message: "Selected location could not be found.",
+        retryable: false,
+        requestId,
+      };
+      emitStructuredLog({
+        requestId,
+        route: "/api/places/resolve",
+        status: 404,
+        durationMs: Date.now() - startedAt,
+        demoMode: true,
+        degradedCount: 0,
+        errorCode: notFound.code,
+      });
+      return c.json(notFound, 404);
+    }
+
+    const payload: ResolvePlaceResponse = { place, demoMode: true };
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/resolve",
+      status: 200,
+      durationMs: Date.now() - startedAt,
+      demoMode: true,
+      degradedCount: 0,
+    });
+    return c.json(payload, 200);
+  }
+
+  const apiKey = c.env.GOOGLE_MAPS_API_KEY?.trim() ?? "";
+  const result = await fetchGooglePlaceDetails(validated.data, apiKey);
+  if (!result.ok) {
+    const status = result.code === "NO_SERVICE" ? 404 : result.code === "RATE_LIMITED" ? 429 : 503;
+    const error: ApiError = {
+      code:
+        status === 404
+          ? "PLACE_NOT_FOUND"
+          : status === 429
+            ? "RATE_LIMITED"
+            : "UPSTREAMS_UNAVAILABLE",
+      message:
+        status === 404
+          ? "Selected location could not be found."
+          : "Unable to resolve this location right now. Please try again.",
+      retryable: result.retryable,
+      requestId,
+    };
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/resolve",
+      status,
+      durationMs: Date.now() - startedAt,
+      demoMode: false,
+      degradedCount: status === 404 ? 0 : 1,
+      errorCode: error.code,
+    });
+    return c.json(error, status);
+  }
+
+  if (!isWithinGtaBounds(result.data.coords)) {
+    const outOfArea: ApiError = {
+      code: "OUT_OF_SERVICE_AREA",
+      message: "Location must be within the Greater Toronto Area (GTA).",
+      retryable: false,
+      requestId,
+    };
+    emitStructuredLog({
+      requestId,
+      route: "/api/places/resolve",
+      status: 400,
+      durationMs: Date.now() - startedAt,
+      demoMode: false,
+      degradedCount: 0,
+      errorCode: outOfArea.code,
+    });
+    return c.json(outOfArea, 400);
+  }
+
+  const payload: ResolvePlaceResponse = { place: result.data, demoMode: false };
+  emitStructuredLog({
+    requestId,
+    route: "/api/places/resolve",
+    status: 200,
+    durationMs: Date.now() - startedAt,
+    demoMode: false,
+    degradedCount: 0,
+  });
+  return c.json(payload, 200);
+});
+
+app.post("/api/compare", async (c) => {
+  const startedAt = Date.now();
+  const requestId = crypto.randomUUID();
+  const demoMode = isDemoMode(c.env);
+
+  const parsedJson = await parseJsonBody(c, requestId);
+  if (!parsedJson.ok) {
+    emitStructuredLog({
+      requestId,
+      route: "/api/compare",
+      status: 400,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 0,
+      errorCode: parsedJson.error.code,
+    });
+    return c.json(parsedJson.error, 400);
+  }
+
+  const validated = compareRequestSchema.safeParse(parsedJson.data);
+  if (!validated.success) {
+    const apiError = formatZodApiError(validated.error, requestId);
+    emitStructuredLog({
+      requestId,
+      route: "/api/compare",
+      status: 400,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 0,
+      errorCode: apiError.code,
+    });
+    return c.json(apiError, 400);
+  }
+
+  const outcome = await executeCompare(validated.data, c.env, requestId);
+  if (!outcome.ok) {
+    if (outcome.error.retryAfterSec) {
+      c.header("Retry-After", String(outcome.error.retryAfterSec));
+    }
+    emitStructuredLog({
+      requestId,
+      route: "/api/compare",
+      status: outcome.status,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 1,
+      errorCode: outcome.error.code,
+    });
+    return c.json(outcome.error, outcome.status);
+  }
+
+  emitStructuredLog({
+    requestId,
+    route: "/api/compare",
+    status: 200,
+    durationMs: Date.now() - startedAt,
+    demoMode: outcome.response.demoMode,
+    degradedCount: outcome.response.degradedNotices.length,
+  });
+  return c.json(outcome.response, 200);
+});
+
+app.all("/api/*", (c) => {
+  const error: ApiError = {
+    code: "VALIDATION_ERROR",
+    message: "API route not found.",
+    retryable: false,
+    requestId: crypto.randomUUID(),
+  };
+  return c.json(error, 404);
+});
+
+app.onError((error, c) => {
+  const requestId = crypto.randomUUID();
+  const safeMessage = redactSensitiveText(error.message, [c.env.GOOGLE_MAPS_API_KEY]);
+  applySecurityHeaders(c);
+  emitStructuredLog({
+    requestId,
+    route: c.req.path,
+    status: 500,
+    durationMs: 0,
+    demoMode: isDemoMode(c.env),
+    degradedCount: 1,
+    errorCode: `INTERNAL_ERROR:${safeMessage.slice(0, 80)}`,
+  });
+  const apiError: ApiError = {
+    code: "INTERNAL_ERROR",
+    message: "An unexpected server error occurred. Please try again.",
+    retryable: true,
+    requestId,
+  };
+  return c.json(apiError, 500);
+});
+
+app.all("*", (c) => {
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.text("Not Found", 404);
+});
+
+export default app;
