@@ -331,7 +331,115 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
       }
     });
 
-    it("keeps malformed Jev answers and timeouts out of the decision", async () => {
+    it("merges adjacent walking steps before rounding without merging across a ride", async () => {
+      const route = GOOGLE_ROUTES_TRANSIT_FIXTURE.routes[0];
+      const leg = route.legs[0];
+      const walkSteps = Array.from({ length: 5 }, () => ({
+        travelMode: "WALK",
+        staticDuration: "24s",
+      }));
+      const result = await fetchGoogleRouteEstimate({
+        mode: "transit",
+        origin: GTA_TEST_PLACES.unionStation,
+        destination: GTA_TEST_PLACES.eatonCentre,
+        departureTime: "2026-12-31T13:30:00Z",
+        apiKey: TEST_LIVE_KEY,
+        fetchImpl: async () =>
+          jsonResponse({
+            routes: [
+              {
+                ...route,
+                legs: [
+                  {
+                    ...leg,
+                    // Provider step durations can exceed the scheduled ride (observed live: 608s vs 327s).
+                    steps: [
+                      ...walkSteps,
+                      { ...leg.steps[1], staticDuration: "608s" },
+                      ...walkSteps,
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+      });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.data.doorToDoorMinutes).toBe(10);
+        expect(result.data.waitMinutes).toBe(1);
+        expect(result.data.legs.map((l) => [l.kind, l.durationMinutes])).toEqual([
+          ["walk", 2],
+          ["wait", 1],
+          ["ride", 5],
+          ["walk", 2],
+        ]);
+        expect(result.data.legs[0]?.label).toBe("Walk to Union Station");
+      }
+    });
+
+    it("shows the wait at a transfer so the legs account for the whole trip", async () => {
+      const route = GOOGLE_ROUTES_TRANSIT_FIXTURE.routes[0];
+      const leg = route.legs[0];
+      const ride = leg.steps[1];
+      const second = {
+        ...ride,
+        transitDetails: {
+          ...ride.transitDetails,
+          stopDetails: {
+            departureStop: { name: "Queen Station" },
+            arrivalStop: { name: "Dundas Station" },
+            departureTime: "2026-12-31T13:45:00Z",
+            arrivalTime: "2026-12-31T13:50:00Z",
+          },
+        },
+      };
+      const result = await fetchGoogleRouteEstimate({
+        mode: "transit",
+        origin: GTA_TEST_PLACES.unionStation,
+        destination: GTA_TEST_PLACES.eatonCentre,
+        departureTime: "2026-12-31T13:30:00Z",
+        apiKey: TEST_LIVE_KEY,
+        fetchImpl: async () =>
+          jsonResponse({
+            routes: [
+              {
+                ...route,
+                legs: [
+                  {
+                    ...leg,
+                    steps: [
+                      leg.steps[0],
+                      ride,
+                      { travelMode: "WALK", staticDuration: "60s" },
+                      second,
+                      leg.steps[2],
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+      });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        const legs = result.data.legs.map((l) => [l.kind, l.durationMinutes]);
+        expect(legs).toEqual([
+          ["walk", 2],
+          ["wait", 1],
+          ["ride", 5],
+          ["walk", 1],
+          ["wait", 6],
+          ["ride", 5],
+          ["walk", 2],
+        ]);
+        expect(result.data.doorToDoorMinutes).toBe(22);
+        expect(result.data.waitMinutes).toBe(1);
+        expect(result.data.transferCount).toBe(1);
+      }
+    });
+
+    it("reports sanitized Jev failure categories and never calls for an unmatched alert", async () => {
       const alerts = [
         {
           id: "test",
@@ -342,16 +450,46 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
           observedAt: new Date().toISOString(),
         },
       ];
-      expect(
-        await assessDisruption(alerts, "test", async () =>
-          jsonResponse({ answers: { disruption: { type: "noul", noul: 1.2 } } }),
-        ),
-      ).toEqual({ status: "unavailable" });
-      expect(
-        await assessDisruption(alerts, "test", async () => {
-          throw new DOMException("Timed out", "TimeoutError");
-        }),
-      ).toEqual({ status: "unavailable" });
+      const failure = vi.fn();
+      const cases = [
+        [
+          async () =>
+            new Response(null, { status: 302, headers: { location: "https://example.com/" } }),
+          { reason: "http_error", httpStatus: 302 },
+        ],
+        [
+          async () => jsonResponse({ error: "test-key" }, 401),
+          { reason: "http_error", httpStatus: 401 },
+        ],
+        [async () => textResponse("not-json"), { reason: "invalid_json" }],
+        [
+          async () => jsonResponse({ answers: { disruption: { type: "noul", noul: 1.2 } } }),
+          { reason: "invalid_answer" },
+        ],
+        [
+          async () => {
+            throw new DOMException("test-key", "TimeoutError");
+          },
+          { reason: "timeout" },
+        ],
+        [
+          async () => {
+            throw new TypeError("test-key");
+          },
+          { reason: "network_error" },
+        ],
+      ] as const;
+      for (const [fetchStub, expected] of cases) {
+        expect(await assessDisruption(alerts, "test-key", fetchStub, failure)).toEqual({
+          status: "unavailable",
+        });
+        expect(failure).toHaveBeenLastCalledWith(expected);
+      }
+      const unused = vi.fn();
+      expect(await assessDisruption([], "test-key", unused, failure)).toEqual({
+        status: "no_alert",
+      });
+      expect(unused).not.toHaveBeenCalled();
     });
     it("enforces Places Essentials FieldMask (NEVER displayName) and returns resolved GTA place", async () => {
       let capturedDetailsFieldMask = "";
@@ -411,6 +549,8 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
     it("executes live parallel compare with zero Google route caching, attaches Google + TTC attributions, and matches active TTC 504 alerts", async () => {
       let googleRouteCallCount = 0;
       let judgmentCalls = 0;
+      const failureLog = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const requestLog = vi.spyOn(console, "info").mockImplementation(() => {});
       const nowSec = Math.floor(Date.now() / 1000);
 
       const fetchStub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -435,10 +575,14 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
 
         if (url === "https://api.typesafe.ai/v1/systemone") {
           judgmentCalls++;
+          expect(init?.redirect).toBe("manual");
+          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-jev");
           const request = JSON.parse(String(init?.body));
           expect(Object.keys(request.state)).toEqual(["publicAlerts"]);
           expect(request.questions.disruption.type).toBe("noul");
-          return jsonResponse({ answers: { disruption: { type: "noul", noul: 0.92 } } });
+          return judgmentCalls === 1
+            ? jsonResponse({ answers: { disruption: { type: "noul", noul: 0.92 } } })
+            : jsonResponse({ error: "must not log test-jev" }, 401);
         }
 
         return textResponse("Unexpected URL", 500);
@@ -485,6 +629,32 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
       expect(res2.status).toBe(200);
       expect(googleRouteCallCount).toBe(6);
       expect(judgmentCalls).toBe(1);
+
+      const failed = await app.request(postJson("/api/compare", reqBody), undefined, {
+        ...LIVE_ENV,
+        TYPESAFE_API_KEY: "test-jev",
+      });
+      expect(failed.status).toBe(200);
+      const failedData = (await failed.json()) as CompareResponse;
+      const baseline = (await res2.json()) as CompareResponse;
+      expect(failedData.recommendation.alertJudgment).toEqual({ status: "unavailable" });
+      expect(failedData.recommendation.recommendedMode).toBe(
+        baseline.recommendation.recommendedMode,
+      );
+      const failure = JSON.parse(String(failureLog.mock.calls.at(-1)?.[0]));
+      expect(failure).toEqual({
+        event: "jev.assessment_failed",
+        requestId: failedData.requestId,
+        reason: "http_error",
+        httpStatus: 401,
+        durationMs: expect.any(Number),
+      });
+      expect(JSON.parse(String(requestLog.mock.calls.at(-1)?.[0]))).toMatchObject({
+        requestId: failedData.requestId,
+        jevKeyConfigured: true,
+        jevOutcome: "unavailable",
+        degradedCount: 1,
+      });
     });
   });
 

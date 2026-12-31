@@ -110,9 +110,9 @@ export function VerdictCard({ recommendation, generatedAt, demoMode }: VerdictCa
               case "off":
                 return "Jev (TypeSafe) is off. Confidence uses route estimates and observed feed conditions only.";
               case "unavailable":
-                return "Jev assessment unavailable. The comparison uses the route estimates and feed conditions.";
+                return "Jev assessment unavailable for the matching live TTC alert. Showing the baseline recommendation.";
               case "no_alert":
-                return "No matching live TTC alert to assess with Jev.";
+                return "Jev was not called: no live TTC alert matched this route.";
             }
           })()}
         </p>

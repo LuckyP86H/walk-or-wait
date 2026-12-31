@@ -8,8 +8,9 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "dev": "bun run --parallel dev:worker dev:web",
-    "dev:proxy": "bun run --parallel dev:api:proxy dev:web",
+    "dev": "bun run --parallel dev:api:proxy dev:web",
+    "dev:proxy": "bun run dev",
+    "dev:workerd": "bun run --parallel dev:worker dev:web",
     "dev:api:proxy": "bun --env-file=.dev.vars --watch scripts/dev-api.ts",
     "dev:web": "vite",
     "dev:worker": "wrangler dev --port 8787 --ip 127.0.0.1",

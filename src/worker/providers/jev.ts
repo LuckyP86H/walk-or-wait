@@ -7,18 +7,27 @@ const answer = z.object({
   }),
 });
 
+export type JevFailure =
+  | { reason: "http_error"; httpStatus: number }
+  | { reason: "timeout" | "network_error" | "invalid_json" | "invalid_answer" };
+
+const JEV_TIMEOUT_MS = 1_200;
+
 export async function assessDisruption(
   alerts: readonly TransitAlertSummary[],
   key: string | undefined,
   fetchImpl: typeof fetch,
+  onFailure: (failure: JevFailure) => void,
 ): Promise<AlertJudgment> {
   if (!key?.trim()) return { status: "off" };
   if (!alerts.length) return { status: "no_alert" };
+  const signal = AbortSignal.timeout(JEV_TIMEOUT_MS);
+  let response: Response;
   try {
-    const response = await fetchImpl("https://api.typesafe.ai/v1/systemone", {
+    response = await fetchImpl("https://api.typesafe.ai/v1/systemone", {
       method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(400),
+      redirect: "manual", // workerd does not support "error"; reject 3xx below without forwarding credentials.
+      signal,
       headers: { Authorization: `Bearer ${key.trim()}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: "jev-latest",
@@ -32,12 +41,31 @@ export async function assessDisruption(
         },
       }),
     });
-    if (!response.ok) return { status: "unavailable" };
-    const result = answer.safeParse(await response.json());
-    return result.success
-      ? { status: "assessed", probability: result.data.answers.disruption.noul }
-      : { status: "unavailable" };
+  } catch (error) {
+    return unavailable({
+      reason:
+        signal.aborted || (error instanceof Error && error.name === "TimeoutError")
+          ? "timeout"
+          : "network_error",
+    });
+  }
+  if (!response.ok) {
+    return unavailable({ reason: "http_error", httpStatus: response.status });
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
   } catch {
+    return unavailable({ reason: signal.aborted ? "timeout" : "invalid_json" });
+  }
+  const result = answer.safeParse(payload);
+  return result.success
+    ? { status: "assessed", probability: result.data.answers.disruption.noul }
+    : unavailable({ reason: "invalid_answer" });
+
+  function unavailable(failure: JevFailure): AlertJudgment {
+    onFailure(failure);
     return { status: "unavailable" };
   }
 }

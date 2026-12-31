@@ -311,6 +311,14 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
                   </li>
                 ))}
               </ul>
+              {estimate.mode === "transit" &&
+              estimate.doorToDoorMinutes !== null &&
+              estimate.legs.reduce((total, leg) => total + leg.durationMinutes, 0) !==
+                Math.round(estimate.doorToDoorMinutes) ? (
+                <p className="m-0 mb-2 text-xs" style={{ color: "var(--color-muted)" }}>
+                  Leg times are approximate and may not add up to the door-to-door estimate.
+                </p>
+              ) : null}
             </details>
           ) : null}
 

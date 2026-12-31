@@ -339,9 +339,19 @@ export async function executeCompare(
   const degradedTtc =
     transitEstimate.legs.some((leg) => leg.agency === "TTC") &&
     (!alertsResult.ok || alertsResult.freshness.status !== "live");
+  const jevStartedAt = Date.now();
   const judgment = degradedTtc
     ? { status: "feed_degraded" as const }
-    : await assessDisruption(matchedAlerts, env.TYPESAFE_API_KEY, fetchImpl);
+    : await assessDisruption(matchedAlerts, env.TYPESAFE_API_KEY, fetchImpl, (failure) => {
+        console.warn(
+          JSON.stringify({
+            event: "jev.assessment_failed",
+            requestId,
+            durationMs: Date.now() - jevStartedAt,
+            ...failure,
+          }),
+        );
+      });
   const recommendation = scoreAndRecommend(estimates, request.preferences, judgment);
 
   return {

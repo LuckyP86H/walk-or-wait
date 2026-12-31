@@ -6,7 +6,12 @@ import {
   isWithinGtaBounds,
   resolvePlaceRequestSchema,
 } from "../shared/schemas.ts";
-import type { ApiError, AutocompleteResponse, ResolvePlaceResponse } from "../shared/types.ts";
+import type {
+  AlertJudgment,
+  ApiError,
+  AutocompleteResponse,
+  ResolvePlaceResponse,
+} from "../shared/types.ts";
 import { isDemoMode, redactSensitiveText, type WorkerEnv } from "./env.ts";
 import { resolveDemoPlace, searchDemoPlaces } from "./providers/demo-fixtures.ts";
 import { fetchGoogleAutocomplete, fetchGooglePlaceDetails } from "./providers/google-maps.ts";
@@ -66,6 +71,8 @@ function emitStructuredLog(entry: {
   demoMode: boolean;
   degradedCount: number;
   errorCode?: string;
+  jevKeyConfigured?: boolean;
+  jevOutcome?: AlertJudgment["status"] | "disabled_in_demo" | "routes_unavailable";
 }): void {
   console.info(JSON.stringify(entry));
 }
@@ -391,6 +398,7 @@ app.post("/api/compare", async (c) => {
   }
 
   const outcome = await executeCompare(validated.data, c.env, requestId);
+  const jevKeyConfigured = Boolean(c.env.TYPESAFE_API_KEY?.trim());
   if (!outcome.ok) {
     if (outcome.error.retryAfterSec) {
       c.header("Retry-After", String(outcome.error.retryAfterSec));
@@ -403,6 +411,8 @@ app.post("/api/compare", async (c) => {
       demoMode,
       degradedCount: 1,
       errorCode: outcome.error.code,
+      jevKeyConfigured,
+      jevOutcome: "routes_unavailable",
     });
     return c.json(outcome.error, outcome.status);
   }
@@ -413,7 +423,11 @@ app.post("/api/compare", async (c) => {
     status: 200,
     durationMs: Date.now() - startedAt,
     demoMode: outcome.response.demoMode,
-    degradedCount: outcome.response.degradedNotices.length,
+    degradedCount:
+      outcome.response.degradedNotices.length +
+      Number(outcome.response.recommendation.alertJudgment?.status === "unavailable"),
+    jevKeyConfigured,
+    jevOutcome: outcome.response.recommendation.alertJudgment?.status ?? "disabled_in_demo",
   });
   return c.json(outcome.response, 200);
 });

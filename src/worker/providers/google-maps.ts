@@ -434,10 +434,11 @@ function parseTransitLegs(
 ): { legs: TripLeg[]; waitMinutes: number; transferCount: number } {
   const legs: TripLeg[] = [];
   let transitLegCount = 0;
-  let initialWalkSeconds = 0;
+  let pendingWalkSeconds = 0;
   let waitMinutes = 0;
   let sawTransitStep = false;
-  const baseDepartureMs = Date.parse(departureIso);
+  // Time the commuter becomes free to walk to the next boarding: trip start, then each alighting.
+  let cursorMs = Date.parse(departureIso);
 
   for (const step of steps) {
     const durationSec = parseGoogleDurationSeconds(step.staticDuration) ?? 0;
@@ -449,37 +450,52 @@ function parseTransitLegs(
       const agency = detectTransitAgency(details.transitLine?.agencies, lineName, lineShortName);
       const stopName = details.stopDetails?.departureStop?.name?.trim();
       const headsign = details.headsign?.trim();
+      const departureMs = Date.parse(details.stopDetails?.departureTime ?? "");
+      const arrivalMs = Date.parse(details.stopDetails?.arrivalTime ?? "");
+      const accessWalkSeconds = pendingWalkSeconds;
+      flushWalk(
+        stopName
+          ? `Walk to ${stopName}`
+          : sawTransitStep
+            ? "Walk to next stop"
+            : "Walk to transit stop",
+      );
 
-      if (!sawTransitStep) {
-        sawTransitStep = true;
-        const firstTransitDepartureMs = details.stopDetails?.departureTime
-          ? Date.parse(details.stopDetails.departureTime)
-          : Number.NaN;
-        if (Number.isFinite(baseDepartureMs) && Number.isFinite(firstTransitDepartureMs)) {
-          const waitSec = Math.max(
-            0,
-            Math.round((firstTransitDepartureMs - baseDepartureMs) / 1000) - initialWalkSeconds,
-          );
-          waitMinutes = Math.round(waitSec / 60);
-          if (waitMinutes > 0) {
-            legs.push({
-              kind: "wait",
-              durationMinutes: waitMinutes,
-              label: stopName ? `Wait at ${stopName}` : "Wait for transit",
-              agency,
-              ...(lineShortName ? { lineShortName } : {}),
-              ...(stopName ? { stopName } : {}),
-            });
-          }
+      if (Number.isFinite(cursorMs) && Number.isFinite(departureMs)) {
+        const waitSec = Math.max(
+          0,
+          Math.round((departureMs - cursorMs) / 1000) - accessWalkSeconds,
+        );
+        const legWaitMinutes = Math.round(waitSec / 60);
+        if (!sawTransitStep) {
+          waitMinutes = legWaitMinutes;
+        }
+        if (legWaitMinutes > 0) {
+          legs.push({
+            kind: "wait",
+            durationMinutes: legWaitMinutes,
+            label: stopName ? `Wait at ${stopName}` : "Wait for transit",
+            agency,
+            ...(lineShortName ? { lineShortName } : {}),
+            ...(stopName ? { stopName } : {}),
+          });
         }
       }
+      sawTransitStep = true;
+      cursorMs = arrivalMs;
+
+      // The provider's step duration is not the scheduled ride; prefer the published times.
+      const rideSeconds =
+        Number.isFinite(departureMs) && Number.isFinite(arrivalMs) && arrivalMs > departureMs
+          ? (arrivalMs - departureMs) / 1000
+          : durationSec;
 
       transitLegCount += 1;
       const routeTitle = lineShortName || lineName || "Transit";
       const agencyPrefix = agency === "OTHER" ? "" : `${agency} `;
       legs.push({
         kind: "ride",
-        durationMinutes: secondsToWholeMinutes(durationSec),
+        durationMinutes: secondsToWholeMinutes(rideSeconds),
         label: `Ride ${agencyPrefix}${routeTitle}`,
         ...(details.stopDetails?.arrivalStop?.name
           ? { arrivalStop: details.stopDetails.arrivalStop.name }
@@ -498,22 +514,22 @@ function parseTransitLegs(
     }
 
     if (step.travelMode === "WALK" && durationSec > 0) {
-      if (!sawTransitStep) {
-        initialWalkSeconds += durationSec;
-      }
-      legs.push({
-        kind: "walk",
-        durationMinutes: secondsToWholeMinutes(durationSec),
-        label: sawTransitStep ? "Walk to destination" : "Walk to transit stop",
-      });
+      pendingWalkSeconds += durationSec;
     }
   }
+  flushWalk("Walk to destination");
 
   return {
     legs,
     waitMinutes,
     transferCount: Math.max(0, transitLegCount - 1),
   };
+
+  function flushWalk(label: string) {
+    if (pendingWalkSeconds === 0) return;
+    legs.push({ kind: "walk", durationMinutes: secondsToWholeMinutes(pendingWalkSeconds), label });
+    pendingWalkSeconds = 0;
+  }
 }
 
 export interface ComputeRouteParams {
