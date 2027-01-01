@@ -1,62 +1,54 @@
 {
-  "name": "walkorwait",
-  "version": "1.0.0",
+  "name": "walk-or-wait",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Mobile-first Greater Toronto Area (GTA) travel decision tool comparing Walk, Public Transit (TTC, GO, VIVA), and Drive.",
   "engines": {
-    "node": "10.15.0",
-    "npm": "6.9.0"
+    "node": ">=22.0.0"
   },
-  "description": "An easy to use app that allows user to determine if they should walk or wait for the next bus.",
-  "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "if-env NODE_ENV=production && npm run start:prod || npm run start:dev",
-    "start:prod": "node server.js",
-    "start:dev": "concurrently \"nodemon --ignore 'client/*'\" \"npm run client\"",
-    "client": "cd client && npm run start",
-    "install": "cd client && npm install",
-    "build": "cd client && npm run build",
-    "heroku-postbuild": "npm run build"
+    "dev": "bun run --parallel dev:api:proxy dev:web",
+    "dev:proxy": "bun run dev",
+    "dev:workerd": "bun run --parallel dev:worker dev:web",
+    "dev:api:proxy": "bun --env-file=.dev.vars --watch scripts/dev-api.ts",
+    "dev:web": "vite",
+    "dev:worker": "wrangler dev --port 8787 --ip 127.0.0.1",
+    "build:web": "vite build",
+    "build": "bun run build:web && bun run typecheck",
+    "typecheck": "tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p tsconfig.web.json",
+    "lint": "biome check src tests scripts index.html tsconfig.json tsconfig.worker.json tsconfig.web.json biome.json wrangler.jsonc vite.config.ts vitest.config.ts vitest.evals.config.ts playwright.config.ts",
+    "format": "biome format --write src tests scripts index.html tsconfig.json tsconfig.worker.json tsconfig.web.json biome.json wrangler.jsonc vite.config.ts vitest.config.ts vitest.evals.config.ts playwright.config.ts",
+    "test:evals": "vitest run --config vitest.evals.config.ts",
+    "test:worker": "vitest run --config vitest.config.ts",
+    "test:e2e": "playwright test",
+    "test": "bun run test:evals && bun run test:worker",
+    "check:no-js": "bun run scripts/check-no-js.ts",
+    "deploy:dry-run": "bun run build:web && wrangler deploy --dry-run --env=\"\""
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/Kinla/WalkOrWait.git"
-  },
-  "keywords": [
-    "ttc",
-    "react",
-    "express",
-    "node",
-    "axios"
-  ],
-  "author": "Sharon Chien, Holly Gronau, Quang Chieu Nguyen, Paul Xu",
-  "license": "MIT",
-  "bugs": {
-    "url": "https://github.com/Kinla/WalkOrWait/issues"
-  },
-  "homepage": "https://github.com/Kinla/WalkOrWait#readme",
   "dependencies": {
-    "axios": "^0.19.0",
-    "bcryptjs": "^2.4.3",
-    "binomial-probability": "^1.0.0",
-    "body-parser": "^1.19.0",
-    "cookie-parser": "^1.4.4",
-    "cors": "^2.8.5",
-    "dotenv": "^8.0.0",
-    "express": "^4.17.1",
-    "express-session": "^1.16.2",
-    "if-env": "^1.0.4",
-    "jsonwebtoken": "^8.5.1",
-    "moment": "^2.24.0",
-    "morgan": "^1.9.1",
-    "mysql2": "^1.6.5",
-    "passport": "^0.4.0",
-    "passport-jwt": "^4.0.0",
-    "passport-local": "^1.0.0",
-    "sequelize": "^6.0.0",
-    "session-memory-store": "^1.0.0"
+    "hono": "^5.0.7",
+    "lucide-react": "^1.98.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "concurrently": "^4.1.0",
-    "nodemon": "^1.19.1"
+    "@axe-core/playwright": "^4.14.1",
+    "@biomejs/biome": "^2.6.12",
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261229.1",
+    "@playwright/test": "1.56.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "msw": "^3.0.13",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
   }
 }

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf8f2" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171512" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='25' cy='75' r='14' fill='%230f766e'/%3E%3Crect x='62' y='12' width='26' height='26' rx='5' fill='%23f59e0b'/%3E%3Cpath d='M32 64 L66 34' stroke='%230f766e' stroke-width='9' stroke-linecap='round' stroke-dasharray='2 14'/%3E%3C/svg%3E" />
+    <script>try{const t=localStorage.getItem("walk-or-wait-theme");document.documentElement.dataset.theme=t==="light"||t==="dark"?t:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}catch{}</script>
+    <meta
+      name="description"
+      content="Compare walking, public transit (TTC, GO, VIVA), and driving across the Greater Toronto Area in seconds."
+    />
+    <title>Walk or Wait — GTA Commute Decision Tool</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/web/main.tsx"></script>
+  </body>
+</html>
