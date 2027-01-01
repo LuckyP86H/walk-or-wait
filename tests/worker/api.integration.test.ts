@@ -163,6 +163,20 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
       expect(err.code).toBe("RATE_LIMITED");
       expect(err.retryable).toBe(true);
     });
+
+    it("uses the Cloudflare rate-limit binding when configured", async () => {
+      const bindingEnv: WorkerEnv = {
+        ...DEMO_ENV,
+        PLACES_RATE_LIMITER: { limit: async () => ({ success: false }) },
+      };
+      const res = await app.request(
+        postJson("/api/places/autocomplete", { query: "Union" }),
+        undefined,
+        bindingEnv,
+      );
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    });
   });
 
   describe("Demo mode curated GTA scenarios & arbitrary coordinates", () => {

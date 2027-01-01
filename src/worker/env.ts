@@ -5,6 +5,8 @@ export interface WorkerEnv {
   TYPESAFE_API_KEY?: string;
   WALK_OR_WAIT_DEMO_MODE?: string;
   RATE_LIMIT_MAX_PER_MIN?: string;
+  COMPARE_RATE_LIMITER?: RateLimit;
+  PLACES_RATE_LIMITER?: RateLimit;
 }
 
 const SENSITIVE_QUERY_KEYS = new Set([

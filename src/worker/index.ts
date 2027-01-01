@@ -20,7 +20,10 @@ import { executeCompare } from "./services/compare.ts";
 export type { WorkerEnv } from "./env.ts";
 
 const RATE_WINDOW_MS = 60_000;
-const DEFAULT_MAX_REQUESTS_PER_MINUTE = 120;
+// Per-route budgets: /api/compare fans out to several paid Google calls, so it
+// gets a much smaller budget than places autocomplete/resolve (one call each).
+const DEFAULT_COMPARE_MAX_PER_MINUTE = 20;
+const DEFAULT_PLACES_MAX_PER_MINUTE = 60;
 const rateBuckets = new Map<string, number[]>();
 
 export function resetRateLimiter(): void {
@@ -132,12 +135,28 @@ app.use("/api/*", async (c, next) => {
   }
 
   if (c.req.path !== "/api/health") {
-    const configuredMax = Number(c.env.RATE_LIMIT_MAX_PER_MIN);
-    const maxPerMinute =
-      Number.isFinite(configuredMax) && configuredMax > 0
-        ? configuredMax
-        : DEFAULT_MAX_REQUESTS_PER_MINUTE;
-    const retryAfterSec = checkRateLimit(resolveClientKey(c), maxPerMinute, Date.now());
+    const isCompare = c.req.path === "/api/compare";
+    const limiter = isCompare ? c.env.COMPARE_RATE_LIMITER : c.env.PLACES_RATE_LIMITER;
+    let retryAfterSec: number | null = null;
+    if (limiter) {
+      // Cloudflare rate-limit binding: shared across isolates, unlike the
+      // in-memory fallback below which only sees one isolate's traffic.
+      const { success } = await limiter.limit({ key: resolveClientKey(c) });
+      if (!success) retryAfterSec = 60;
+    } else {
+      const configuredMax = Number(c.env.RATE_LIMIT_MAX_PER_MIN);
+      const maxPerMinute =
+        Number.isFinite(configuredMax) && configuredMax > 0
+          ? configuredMax
+          : isCompare
+            ? DEFAULT_COMPARE_MAX_PER_MINUTE
+            : DEFAULT_PLACES_MAX_PER_MINUTE;
+      retryAfterSec = checkRateLimit(
+        `${isCompare ? "compare" : "places"}:${resolveClientKey(c)}`,
+        maxPerMinute,
+        Date.now(),
+      );
+    }
     if (retryAfterSec !== null) {
       const requestId = crypto.randomUUID();
       c.header("Retry-After", String(retryAfterSec));
