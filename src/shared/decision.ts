@@ -7,6 +7,7 @@ import type {
   LatLng,
   ModeEstimate,
   ModeScore,
+  RecommendationDataBasis,
   ScorePenalty,
   TransitAlertSummary,
   TravelMode,
@@ -112,6 +113,21 @@ function formatWholeMinutes(minutes: number): string {
   return `${Math.round(minutes)} min`;
 }
 
+function formatDurationOrRange(
+  rawMinutes: number,
+  minMinutes?: number,
+  maxMinutes?: number,
+): string {
+  if (
+    typeof minMinutes === "number" &&
+    typeof maxMinutes === "number" &&
+    Math.round(minMinutes) < Math.round(maxMinutes)
+  ) {
+    return `${Math.round(minMinutes)}–${Math.round(maxMinutes)} min`;
+  }
+  return formatWholeMinutes(rawMinutes);
+}
+
 function lowerFirst(text: string): string {
   const first = text.charAt(0);
   return first ? `${first.toLowerCase()}${text.slice(1)}` : text;
@@ -149,6 +165,93 @@ function isUsableEstimate(estimate: ModeEstimate): estimate is ModeEstimate & {
   );
 }
 
+function isSimulatedEstimate(estimate: ModeEstimate): boolean {
+  return (
+    estimate.freshness.source === "demo_fixture" ||
+    estimate.freshness.degradedReason === "DEMO_MODE"
+  );
+}
+
+/**
+ * Deterministic uncertainty bounds satisfying minMinutes <= rawMinutes <= maxMinutes.
+ * Clean live walking and unpenalized direct live transit keep a tight exact range (min === raw === max).
+ */
+function computeUncertaintyBounds(
+  estimate: ModeEstimate,
+  rawMinutes: number,
+  worstAlert: "severe" | "major" | "minor" | "info" | null,
+): { minMinutes: number; maxMinutes: number } {
+  let minus = 0;
+  let plus = 0;
+
+  if (estimate.freshness.status === "estimated") {
+    const spread = Math.max(1, Math.round(rawMinutes * 0.15));
+    minus += spread;
+    plus += Math.max(2, spread);
+  } else if (estimate.freshness.status === "scheduled") {
+    minus += 2;
+    plus += 5;
+  } else if (estimate.freshness.status === "stale") {
+    minus += 1;
+    plus += 4;
+  }
+
+  if (isSimulatedEstimate(estimate)) {
+    minus = Math.max(minus, 1);
+    plus = Math.max(plus, 2);
+  }
+
+  if (estimate.mode === "transit") {
+    if (estimate.bunched) {
+      plus += 6;
+    }
+    if (worstAlert === "severe") {
+      plus += 15;
+    } else if (worstAlert === "major") {
+      plus += 8;
+    }
+    const transfers = Math.max(0, Math.floor(estimate.transferCount ?? 0));
+    if (transfers > 0) {
+      plus += Math.min(6, transfers * 2);
+    }
+  }
+
+  if (estimate.mode === "drive") {
+    const parkingBuffer = Math.max(0, estimate.parkingBufferMinutes ?? 0);
+    if (parkingBuffer > 0) {
+      minus += Math.min(2, Math.floor(parkingBuffer / 2));
+      plus += Math.min(5, Math.max(2, Math.round(parkingBuffer * 0.5)));
+    }
+    const trafficDelay = estimate.trafficDelayMinutes ?? 0;
+    if (trafficDelay >= 10) {
+      minus += 1;
+      plus += Math.min(6, Math.round(trafficDelay * 0.3));
+    }
+  }
+
+  const floorRaw = Math.floor(rawMinutes);
+  const ceilRaw = Math.ceil(rawMinutes);
+  const minFloor = rawMinutes === 0 ? 0 : 1;
+
+  let minMinutes =
+    minus === 0
+      ? rawMinutes
+      : Math.max(minFloor, Math.min(floorRaw, Math.floor(rawMinutes - minus)));
+  let maxMinutes = plus === 0 ? rawMinutes : Math.max(ceilRaw, Math.ceil(rawMinutes + plus));
+
+  if (typeof estimate.minMinutes === "number" && Number.isFinite(estimate.minMinutes)) {
+    minMinutes = Math.max(minFloor, Math.min(minMinutes, rawMinutes, estimate.minMinutes));
+  }
+  if (typeof estimate.maxMinutes === "number" && Number.isFinite(estimate.maxMinutes)) {
+    maxMinutes = Math.max(maxMinutes, rawMinutes, estimate.maxMinutes);
+  }
+
+  return {
+    minMinutes: roundMinutes(minMinutes),
+    maxMinutes: roundMinutes(maxMinutes),
+  };
+}
+
 function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeScore {
   if (!isUsableEstimate(estimate)) {
     const fallbackNote = estimate.unavailableReason ?? "Currently unavailable";
@@ -165,6 +268,8 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
   const rawMinutes = roundMinutes(estimate.doorToDoorMinutes);
   const penalties: ScorePenalty[] = [];
   const highlights: string[] = [];
+  const worstAlert =
+    estimate.mode === "transit" ? highestAlertSeverity(estimate.activeAlerts) : null;
 
   if (estimate.mode === "walk") {
     highlights.push("No wait time");
@@ -222,7 +327,6 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
       highlights.push("Scheduled estimate");
     }
 
-    const worstAlert = highestAlertSeverity(estimate.activeAlerts);
     if (worstAlert === "severe") {
       penalties.push({
         code: "TRANSIT_ALERT_SEVERE",
@@ -267,23 +371,28 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
         : undefined;
   if (cost !== undefined) {
     highlights.push(`Your estimate: CAD $${cost.toFixed(2)}`);
-    if (cost > 0 && options.minutesPerDollar)
+    if (cost > 0 && options.minutesPerDollar) {
       penalties.push({
         code: "TRIP_COST",
         minutes: roundMinutes(cost * options.minutesPerDollar),
         reason: `${MODE_DISPLAY_NAME[estimate.mode]} costs CAD $${cost.toFixed(2)} at your entered price`,
       });
+    }
   }
+
   const walking =
     estimate.mode === "walk"
       ? rawMinutes
       : estimate.legs.reduce((n, leg) => n + (leg.kind === "walk" ? leg.durationMinutes : 0), 0);
-  if (walking > 0 && options.weatherWalkingWeight)
+  if (walking > 0 && options.weatherWalkingWeight) {
     penalties.push({
       code: "WEATHER_PREFERENCE",
       minutes: roundMinutes(walking * options.weatherWalkingWeight),
       reason: `${MODE_DISPLAY_NAME[estimate.mode]} includes outdoor walking you prefer to avoid in this weather`,
     });
+  }
+
+  const { minMinutes, maxMinutes } = computeUncertaintyBounds(estimate, rawMinutes, worstAlert);
   const penaltyTotal = penalties.reduce((sum, penalty) => sum + penalty.minutes, 0);
   const effectiveMinutes = roundMinutes(rawMinutes + penaltyTotal);
 
@@ -291,10 +400,117 @@ function scoreSingleMode(estimate: ModeEstimate, options: ScoringOptions): ModeS
     mode: estimate.mode,
     available: true,
     rawMinutes,
+    minMinutes,
+    maxMinutes,
     effectiveMinutes,
     penalties,
     highlights,
   };
+}
+
+function determineDataBasis(
+  estimates: readonly ModeEstimate[],
+  hasOutage: boolean,
+  alertJudgment?: AlertJudgment,
+): RecommendationDataBasis {
+  const usable = estimates.filter(isUsableEstimate);
+  if (usable.length === 0) {
+    return estimates.some(isSimulatedEstimate) ? "simulated" : "estimated";
+  }
+
+  const simulatedCount = usable.filter(isSimulatedEstimate).length;
+  if (simulatedCount === usable.length) {
+    return "simulated";
+  }
+  if (simulatedCount > 0) {
+    return "mixed";
+  }
+
+  const liveCount = usable.filter((estimate) => estimate.freshness.status === "live").length;
+  if (liveCount === 0) {
+    return "estimated";
+  }
+  if (liveCount === usable.length && !hasOutage && alertJudgment?.status !== "feed_degraded") {
+    return "live";
+  }
+  return "mixed";
+}
+
+function buildLimitations(
+  estimates: readonly ModeEstimate[],
+  dataBasis: RecommendationDataBasis,
+  rangesOverlap: boolean,
+  alertJudgment?: AlertJudgment,
+): string[] {
+  const notes: string[] = [];
+  const pushUnique = (line: string) => {
+    if (notes.length < 3 && !notes.includes(line)) {
+      notes.push(line);
+    }
+  };
+
+  if (dataBasis === "simulated") {
+    pushUnique("Sample GTA times shown — live routing API key is not configured yet.");
+  }
+
+  const transit = estimates.find((estimate) => estimate.mode === "transit");
+  if (transit && isUsableEstimate(transit)) {
+    if (transit.freshness.status === "scheduled") {
+      if (transit.freshness.degradedReason === "SUBWAY_NO_LIVE") {
+        pushUnique(
+          "Live subway tracking is unavailable on this line; transit times come from the published schedule.",
+        );
+      } else {
+        pushUnique(
+          "Live vehicle tracking is unavailable; transit times come from the published schedule.",
+        );
+      }
+    } else if (transit.freshness.status === "stale") {
+      if (transit.freshness.degradedReason === "FEED_FLAP_LKG") {
+        pushUnique(
+          "Live transit feed briefly dropped; showing the last confirmed arrival snapshot.",
+        );
+      } else {
+        pushUnique("Live transit arrival data is delayed, so wait times may shift.");
+      }
+    }
+  } else if (
+    transit &&
+    transit.freshness.status === "unavailable" &&
+    transit.freshness.degradedReason !== "NO_SERVICE"
+  ) {
+    pushUnique("Transit routing did not respond in time, so transit is excluded.");
+  }
+
+  const walk = estimates.find((estimate) => estimate.mode === "walk");
+  if (walk && isUsableEstimate(walk) && walk.freshness.status === "estimated") {
+    pushUnique("Walking time is an approximate estimate while live routing is unavailable.");
+  }
+
+  const drive = estimates.find((estimate) => estimate.mode === "drive");
+  if (drive && drive.freshness.status === "unavailable") {
+    if (drive.freshness.degradedReason === "QUOTA_SHED_TRAFFIC") {
+      pushUnique("Live driving traffic is temporarily unavailable.");
+    } else if (drive.freshness.degradedReason !== "NO_SERVICE") {
+      pushUnique("Driving times are unavailable right now.");
+    }
+  }
+
+  if (alertJudgment?.status === "feed_degraded") {
+    pushUnique("Live TTC service alerts could not be checked right now.");
+  }
+
+  if (drive && isUsableEstimate(drive) && (drive.parkingBufferMinutes ?? 0) > 0) {
+    pushUnique(
+      `Driving estimate includes a ${Math.round(drive.parkingBufferMinutes ?? 0)}-min parking buffer.`,
+    );
+  }
+
+  if (rangesOverlap) {
+    pushUnique("Top options overlap in likely arrival time, so either could be faster.");
+  }
+
+  return notes;
 }
 
 function buildTradeOffLine(
@@ -312,74 +528,121 @@ function buildTradeOffLine(
 
   const rawDiff = Math.round(other.rawMinutes - winner.rawMinutes);
   const firstPenalty = other.penalties[0];
+  const otherTime = formatDurationOrRange(other.rawMinutes, other.minMinutes, other.maxMinutes);
 
   if (rawDiff > 1) {
     const extra = firstPenalty ? `, and ${lowerFirst(firstPenalty.reason)}` : "";
-    return `${modeName} takes about ${rawDiff} min longer (${formatWholeMinutes(other.rawMinutes)})${extra}.`;
+    return `${modeName} takes about ${rawDiff} min longer (${otherTime})${extra}.`;
   }
 
   if (rawDiff < -1 && firstPenalty) {
-    return `${modeName} looks ${Math.abs(rawDiff)} min faster on paper (${formatWholeMinutes(other.rawMinutes)}), but ${lowerFirst(firstPenalty.reason)}.`;
+    return `${modeName} looks ${Math.abs(rawDiff)} min faster on paper (${otherTime}), but ${lowerFirst(firstPenalty.reason)}.`;
   }
 
   if (firstPenalty) {
-    return `${modeName} is similar in time (${formatWholeMinutes(other.rawMinutes)}), but ${lowerFirst(firstPenalty.reason)}.`;
+    return `${modeName} is similar in time (${otherTime}), but ${lowerFirst(firstPenalty.reason)}.`;
   }
 
-  return `${modeName} takes about ${formatWholeMinutes(other.rawMinutes)}.`;
+  return `${modeName} takes about ${otherTime}.`;
 }
 
 function buildRecommendationCopy(
   winner: ModeScore,
   runnerUp: ModeScore | null,
   closeCall: boolean,
-  degradedData: boolean,
+  rangesOverlap: boolean,
 ): { headline: string; rationale: string } {
   const winnerRaw = winner.rawMinutes ?? 0;
   const winnerAction = MODE_ACTION_VERB[winner.mode];
   const winnerName = MODE_DISPLAY_NAME[winner.mode];
+  const winnerTime = formatDurationOrRange(winnerRaw, winner.minMinutes, winner.maxMinutes);
 
-  let headline: string;
-  if (closeCall && runnerUp && runnerUp.rawMinutes !== null) {
-    headline = `Close call: ${winnerAction} (${formatWholeMinutes(winnerRaw)}) edges out ${MODE_DISPLAY_NAME[runnerUp.mode].toLowerCase()} (${formatWholeMinutes(runnerUp.rawMinutes)})`;
-  } else {
-    headline = `${winnerAction} — ${formatWholeMinutes(winnerRaw)}`;
-  }
+  // Ultra-short scannable headline; confidence badge surfaces "Close call" / "Limited live data".
+  const headline = `${winnerAction} · ${winnerTime}`;
 
-  let rationale: string;
   if (!runnerUp || runnerUp.rawMinutes === null) {
-    rationale = `${winnerName} is the only available option right now at about ${formatWholeMinutes(winnerRaw)}.`;
-  } else {
-    const runnerNameLower = MODE_DISPLAY_NAME[runnerUp.mode].toLowerCase();
-    const rawSaved = Math.round(runnerUp.rawMinutes - winnerRaw);
-    const runnerPenalty = runnerUp.penalties[0];
+    return {
+      headline,
+      rationale: `${winnerName} is the only available option right now at ${winnerTime}.`,
+    };
+  }
 
-    if (closeCall) {
-      if (runnerPenalty) {
-        rationale = `${winnerName} (${formatWholeMinutes(winnerRaw)}) and ${runnerNameLower} (${formatWholeMinutes(runnerUp.rawMinutes)}) are nearly tied, but ${lowerFirst(runnerPenalty.reason)}.`;
-      } else {
-        rationale = `${winnerName} (${formatWholeMinutes(winnerRaw)}) and ${runnerNameLower} (${formatWholeMinutes(runnerUp.rawMinutes)}) take nearly the same time, so pick whichever feels more comfortable.`;
-      }
-    } else if (rawSaved >= 2) {
-      const extra = runnerPenalty ? `, and ${lowerFirst(runnerPenalty.reason)}` : "";
-      rationale = `${winnerName} saves about ${rawSaved} min over ${runnerNameLower} (${formatWholeMinutes(runnerUp.rawMinutes)})${extra}.`;
-    } else if (runnerPenalty) {
-      rationale = `${winnerName} (${formatWholeMinutes(winnerRaw)}) ranks ahead of ${runnerNameLower} (${formatWholeMinutes(runnerUp.rawMinutes)}). ${runnerPenalty.reason}.`;
-    } else {
-      rationale = `${winnerName} (${formatWholeMinutes(winnerRaw)}) offers the smoothest door-to-door trip compared with ${runnerNameLower} (${formatWholeMinutes(runnerUp.rawMinutes)}).`;
+  const runnerNameLower = MODE_DISPLAY_NAME[runnerUp.mode].toLowerCase();
+  const runnerTime = formatDurationOrRange(
+    runnerUp.rawMinutes,
+    runnerUp.minMinutes,
+    runnerUp.maxMinutes,
+  );
+  const rawSaved = Math.round(runnerUp.rawMinutes - winnerRaw);
+  const runnerPenalty = runnerUp.penalties[0];
+
+  if (closeCall) {
+    if (runnerPenalty) {
+      return {
+        headline,
+        rationale: `Nearly tied with ${runnerNameLower} (${runnerTime}), though ${lowerFirst(runnerPenalty.reason)}.`,
+      };
     }
+    return {
+      headline,
+      rationale: `Nearly tied with ${runnerNameLower} (${runnerTime}), so pick whichever feels easiest.`,
+    };
   }
 
-  if (degradedData) {
-    rationale += " Conditions are uncertain, so treat times as approximate.";
+  if (rangesOverlap) {
+    if (runnerPenalty) {
+      return {
+        headline,
+        rationale: `Slightly ahead of ${runnerNameLower} (${runnerTime}), though ${lowerFirst(runnerPenalty.reason)}.`,
+      };
+    }
+    return {
+      headline,
+      rationale: `Likely faster than ${runnerNameLower} (${runnerTime}), though their time ranges overlap.`,
+    };
   }
 
-  return { headline, rationale };
+  if (rawSaved >= 2) {
+    if (
+      runnerPenalty &&
+      (runnerPenalty.code === "TRANSIT_BUNCHING" ||
+        runnerPenalty.code === "TRANSIT_ALERT_MAJOR" ||
+        runnerPenalty.code === "TRANSIT_ALERT_SEVERE")
+    ) {
+      return {
+        headline,
+        rationale: `${winnerName} saves about ${rawSaved} min over ${runnerNameLower} and avoids active transit delays.`,
+      };
+    }
+    return {
+      headline,
+      rationale: `${winnerName} saves about ${rawSaved} min over ${runnerNameLower} (${runnerTime}).`,
+    };
+  }
+
+  if (runnerPenalty) {
+    if (runnerPenalty.code === "TRIP_COST" || runnerPenalty.code === "WEATHER_PREFERENCE") {
+      return {
+        headline,
+        rationale: `Better fit than ${runnerNameLower} (${runnerTime}) — ${lowerFirst(runnerPenalty.reason)}.`,
+      };
+    }
+    return {
+      headline,
+      rationale: `More dependable than ${runnerNameLower} (${runnerTime}) — ${lowerFirst(runnerPenalty.reason)}.`,
+    };
+  }
+
+  return {
+    headline,
+    rationale: `Fastest door-to-door trip compared with ${runnerNameLower} (${runnerTime}).`,
+  };
 }
 
 /**
  * Pure, deterministic generalized-time decision engine for Walk-or-Wait.
- * Guarantees repeatability, monotonicity, zero magic sentinels, and plain-English explanations.
+ * Guarantees repeatability, monotonicity, honest uncertainty ranges, calibrated confidence,
+ * zero magic sentinels, and concise plain-English explanations.
  */
 export function scoreAndRecommend(
   estimates: readonly ModeEstimate[],
@@ -401,21 +664,38 @@ export function scoreAndRecommend(
   const uncertainTransit =
     alertJudgment?.status === "feed_degraded" ||
     (alertJudgment?.status === "assessed" && alertJudgment.probability >= 0.85);
+  const hasOutage = estimates.some(
+    (estimate) =>
+      estimate.freshness.status === "unavailable" &&
+      estimate.freshness.degradedReason !== "NO_SERVICE",
+  );
   const degradedData =
     uncertainTransit ||
+    hasOutage ||
     estimates.some(
       (estimate) =>
         estimate.freshness.status === "stale" ||
         estimate.freshness.status === "scheduled" ||
-        estimate.freshness.status === "estimated" ||
-        (estimate.freshness.status === "unavailable" &&
-          estimate.freshness.degradedReason !== "NO_SERVICE"),
+        estimate.freshness.status === "estimated",
     );
+
+  const dataBasis = determineDataBasis(estimates, hasOutage, alertJudgment);
 
   const ranked = scores
     .filter(
-      (score): score is ModeScore & { effectiveMinutes: number; rawMinutes: number } =>
-        score.available && score.effectiveMinutes !== null && score.rawMinutes !== null,
+      (
+        score,
+      ): score is ModeScore & {
+        effectiveMinutes: number;
+        rawMinutes: number;
+        minMinutes: number;
+        maxMinutes: number;
+      } =>
+        score.available &&
+        score.effectiveMinutes !== null &&
+        score.rawMinutes !== null &&
+        typeof score.minMinutes === "number" &&
+        typeof score.maxMinutes === "number",
     )
     .sort((a, b) => {
       if (a.effectiveMinutes !== b.effectiveMinutes) {
@@ -442,9 +722,12 @@ export function scoreAndRecommend(
       recommendedMode: null,
       runnerUpMode: null,
       confidence: "degraded",
+      dataBasis,
+      limitations: buildLimitations(estimates, dataBasis, false, alertJudgment),
+      ...(alertJudgment ? { alertJudgment } : {}),
       closeCall: false,
       degradedData: true,
-      headline: "Unable to compare routes right now",
+      headline: "No routes available",
       rationale: "None of the travel providers returned an estimate. Please try again in a moment.",
       tradeOffs: [],
       scores,
@@ -455,14 +738,25 @@ export function scoreAndRecommend(
     ? roundMinutes(runnerUp.effectiveMinutes - winner.effectiveMinutes)
     : null;
   const closeCall = margin !== null && margin <= options.closeCallMarginMinutes;
+  const rangesOverlap =
+    runnerUp !== null &&
+    runnerUp.minMinutes <= winner.maxMinutes &&
+    winner.minMinutes <= runnerUp.maxMinutes;
 
-  const winnerFreshness = estimatesByMode.get(winner.mode)?.freshness.status ?? "unavailable";
+  const winnerEstimate = estimatesByMode.get(winner.mode);
+  const winnerIsLive =
+    winnerEstimate !== undefined &&
+    winnerEstimate.freshness.status === "live" &&
+    !isSimulatedEstimate(winnerEstimate);
+
+  // Strict confidence calibration: NEVER return "clear" when dataBasis !== "live"
+  // or when the winner/runner-up uncertainty ranges overlap.
   let confidence: DecisionConfidence;
-  if (uncertainTransit || (degradedData && winnerFreshness !== "live")) {
-    confidence = "degraded";
-  } else if (closeCall) {
+  if (uncertainTransit || !winnerIsLive) {
+    confidence = closeCall || rangesOverlap ? "close_call" : "degraded";
+  } else if (closeCall || rangesOverlap) {
     confidence = "close_call";
-  } else if (degradedData) {
+  } else if (dataBasis !== "live" || degradedData) {
     confidence = "degraded";
   } else {
     confidence = "clear";
@@ -472,8 +766,9 @@ export function scoreAndRecommend(
     winner,
     runnerUp,
     closeCall,
-    degradedData,
+    rangesOverlap,
   );
+  const limitations = buildLimitations(estimates, dataBasis, rangesOverlap, alertJudgment);
 
   // Build plain-language trade-offs for every non-winning mode in predictable order
   const tradeOffs: string[] = [];
@@ -493,6 +788,8 @@ export function scoreAndRecommend(
     ...(alertJudgment ? { alertJudgment } : {}),
     runnerUpMode: runnerUp?.mode ?? null,
     confidence,
+    dataBasis,
+    limitations,
     closeCall,
     degradedData,
     headline,

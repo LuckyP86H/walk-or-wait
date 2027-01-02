@@ -15,6 +15,24 @@ import {
   resetTtcAlertsCache,
 } from "../../src/worker/providers/ttc-alerts.ts";
 import {
+  extractTtcSubwayRouteIds,
+  fetchTtcSubway,
+  getCachedTtcSubwaySnapshot,
+  parseTtcSubwayText,
+  resetTtcSubwayCache,
+  TTC_SUBWAY_OMITTED_LINES,
+} from "../../src/worker/providers/ttc-subway.ts";
+import {
+  fetchYrtAlerts,
+  getCachedYrtAlertsSnapshot,
+  parseYrtAlertsBinary,
+  resetYrtAlertsCache,
+} from "../../src/worker/providers/yrt-alerts.ts";
+import type {
+  TransitStatusResponse,
+  TtcStatusResponse,
+} from "../../src/worker/services/ttc-status.ts";
+import {
   GOOGLE_ERROR_429_FIXTURE,
   GOOGLE_ERROR_500_FIXTURE,
   GOOGLE_PLACE_DETAILS_ESSENTIALS_FIXTURE,
@@ -23,16 +41,26 @@ import {
   GOOGLE_ROUTES_EMPTY_FIXTURE,
   GOOGLE_ROUTES_TRANSIT_504_FIXTURE,
   GOOGLE_ROUTES_TRANSIT_FIXTURE,
+  GOOGLE_ROUTES_TRANSIT_LINE5_FIXTURE,
+  GOOGLE_ROUTES_TRANSIT_VIVA_BLUE_FIXTURE,
   GOOGLE_ROUTES_WALK_FIXTURE,
+  GOOGLE_ROUTES_WALK_LONG_FIXTURE,
   GTA_TEST_PLACES,
 } from "../fixtures/google-routes.ts";
 import {
   buildTtcAlertsTextFixture,
   buildTtcEmptyFlapFixture,
+  buildTtcSubwayTextFixture,
   TTC_HTML_TRAP_FIXTURE,
 } from "../fixtures/ttc-alerts.ts";
+import {
+  buildYrtAlertsBinaryFixture,
+  buildYrtEmptyFlapBinaryFixture,
+  YRT_HTML_TRAP_BYTES,
+} from "../fixtures/yrt-alerts.ts";
 
 const TEST_LIVE_KEY = "synthetic-google-live-key-do-not-leak-8472";
+const TEST_JEV_KEY = "synthetic-jev-api-key-do-not-leak-9911";
 
 const DEMO_ENV: WorkerEnv = {
   ENVIRONMENT: "test",
@@ -70,10 +98,24 @@ function textResponse(body: string, status = 200, contentType = "text/plain"): R
   });
 }
 
+function binaryResponse(
+  body: Uint8Array,
+  status = 200,
+  contentType = "application/x-google-protobuf",
+): Response {
+  const bytes = new Uint8Array(body);
+  return new Response(bytes.buffer, {
+    status,
+    headers: { "content-type": contentType },
+  });
+}
+
 describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd)", () => {
   beforeEach(() => {
     resetRateLimiter();
     resetTtcAlertsCache();
+    resetTtcSubwayCache();
+    resetYrtAlertsCache();
   });
 
   afterEach(() => {
@@ -268,6 +310,9 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
         },
       ];
 
+      const fetchSpy = vi.fn(async () => textResponse("Should never fetch in demo mode", 500));
+      vi.stubGlobal("fetch", fetchSpy);
+
       for (const route of routes) {
         const res = await app.request(
           postJson("/api/compare", { origin: route.origin, destination: route.destination }),
@@ -279,9 +324,13 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
 
         const data = (await res.json()) as CompareResponse;
         expect(data.demoMode).toBe(true);
+        expect(data.liveTtcStatus).toBeUndefined();
         expect(data.estimates.length).toBe(3);
         expect(data.estimates.every((e) => e.freshness.source === "demo_fixture")).toBe(true);
         expect(data.recommendation.recommendedMode).not.toBeNull();
+        expect(data.recommendation.dataBasis).toBe("simulated");
+        expect(data.recommendation.confidence).not.toBe("clear");
+        expect(data.recommendation.limitations.length).toBeGreaterThan(0);
         const drive = data.estimates.find((e) => e.mode === "drive");
         expect(drive?.doorToDoorMinutes).toBe(
           drive?.legs.reduce((n, leg) => n + leg.durationMinutes, 0),
@@ -291,6 +340,8 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
           expect(data.alerts.length).toBeGreaterThan(0);
         }
       }
+
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it("omits driving when preferences.includeDrive is false", async () => {
@@ -573,6 +624,10 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
           return textResponse(buildTtcAlertsTextFixture(nowSec - 15));
         }
 
+        if (url.includes("gtfsrt.ttc.ca/trips/subway")) {
+          return textResponse(buildTtcSubwayTextFixture(nowSec - 10));
+        }
+
         if (url === "https://api.typesafe.ai/v1/systemone") {
           judgmentCalls++;
           expect(init?.redirect).toBe("manual");
@@ -604,7 +659,21 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
       const data1 = (await res1.json()) as CompareResponse;
       expect(data1.demoMode).toBe(false);
       expect(data1.recommendation.alertJudgment).toEqual({ status: "assessed", probability: 0.92 });
-      expect(data1.recommendation.confidence).toBe("degraded");
+      // Walk (14 min) overlaps Drive (14-19 min with parking uncertainty), so strict calibration never claims "clear"
+      expect(data1.recommendation.confidence).toBe("close_call");
+      expect(data1.recommendation.confidence).not.toBe("clear");
+      expect(data1.liveTtcStatus).toMatchObject({
+        alertsCount: 4,
+        subwayLiveLines: ["1", "2", "4", "6"],
+      });
+      expect(data1.liveTtcStatus?.freshness.status).toBe("live");
+      expect(data1.liveTtcStatus?.note).toContain("Line 5 Eglinton");
+      for (const score of data1.recommendation.scores) {
+        if (score.available && score.rawMinutes !== null) {
+          expect(score.minMinutes).toBeLessThanOrEqual(score.rawMinutes);
+          expect(score.maxMinutes).toBeGreaterThanOrEqual(score.rawMinutes);
+        }
+      }
       expect(data1.estimates.find((e) => e.mode === "drive")?.doorToDoorMinutes).toBe(16);
       expect(
         data1.estimates.find((e) => e.mode === "transit")?.legs.find((l) => l.kind === "ride"),
@@ -656,6 +725,66 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
         degradedCount: 1,
       });
     });
+    it("downgrades TTC Line 5 Eglinton live comparisons to scheduled SUBWAY_NO_LIVE with calibrated confidence", async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+          if (url.includes("routes.googleapis.com/directions/v2:computeRoutes")) {
+            const body = JSON.parse(String(init?.body ?? "{}")) as { travelMode?: string };
+            if (body.travelMode === "WALK") {
+              return jsonResponse(GOOGLE_ROUTES_WALK_LONG_FIXTURE);
+            }
+            if (body.travelMode === "TRANSIT") {
+              return jsonResponse(GOOGLE_ROUTES_TRANSIT_LINE5_FIXTURE);
+            }
+            return jsonResponse({
+              routes: [
+                {
+                  distanceMeters: 2400,
+                  duration: "1260s",
+                  staticDuration: "1080s",
+                  legs: [{ distanceMeters: 2400, duration: "1260s", staticDuration: "1080s" }],
+                },
+              ],
+            });
+          }
+
+          if (url.includes("gtfsrt.ttc.ca/alerts")) {
+            return textResponse(buildTtcAlertsTextFixture(nowSec - 10));
+          }
+          if (url.includes("gtfsrt.ttc.ca/trips/subway")) {
+            return textResponse(buildTtcSubwayTextFixture(nowSec - 8));
+          }
+          return textResponse("Unexpected URL", 500);
+        }),
+      );
+
+      const res = await app.request(
+        postJson("/api/compare", {
+          origin: { label: "Eglinton Station", coords: { lat: 43.7066, lng: -79.3983 } },
+          destination: { label: "Leaside Station", coords: { lat: 43.7115, lng: -79.3765 } },
+        }),
+        undefined,
+        LIVE_ENV,
+      );
+
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as CompareResponse;
+      const transit = data.estimates.find((e) => e.mode === "transit");
+      expect(transit?.status).toBe("available");
+      expect(transit?.freshness.status).toBe("scheduled");
+      expect(transit?.freshness.degradedReason).toBe("SUBWAY_NO_LIVE");
+      expect(data.degradedNotices.some((n) => /line 5 eglinton/i.test(n))).toBe(true);
+      expect(data.recommendation.recommendedMode).toBe("transit");
+      expect(data.recommendation.confidence).not.toBe("clear");
+      expect(data.recommendation.dataBasis).not.toBe("live");
+      expect(data.recommendation.limitations.some((l) => /published schedule/i.test(l))).toBe(true);
+      expect(data.liveTtcStatus?.subwayLiveLines).toEqual(["1", "2", "4", "6"]);
+    });
   });
 
   describe("TTC Alerts Anti-Flap LKG Cache Guard & HTML-on-200 Trap (NFR-04)", () => {
@@ -705,6 +834,497 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
     });
   });
 
+  describe("TTC Subway Provider, Anti-Flap LKG Guard & GET /api/ttc/status", () => {
+    it("parses GTFS-RT subway trips for Lines 1, 2, 4, 6 and extracts rapid-transit line IDs cleanly", () => {
+      const nowSec = 1_767_187_800;
+      const parsed = parseTtcSubwayText(buildTtcSubwayTextFixture(nowSec));
+      expect(parsed.hasHeader).toBe(true);
+      expect(parsed.headerTimestampSec).toBe(nowSec);
+      expect(parsed.activeLines).toEqual(["1", "2", "4", "6"]);
+      expect(parsed.lineTripCounts).toEqual({ "1": 1, "2": 1, "4": 1, "6": 1 });
+      expect(parsed.trips.length).toBe(4);
+      expect(parsed.stopUpdateCount).toBe(5);
+      expect(parsed.trips[0]).toMatchObject({
+        entityId: "1|N|train-101",
+        tripId: "trip-line1-101",
+        routeId: "1",
+        direction: "N",
+        vehicleId: "veh-101",
+      });
+
+      expect(parseTtcSubwayText(TTC_HTML_TRAP_FIXTURE).hasHeader).toBe(false);
+
+      const line5Routes = extractTtcSubwayRouteIds({
+        mode: "transit",
+        status: "available",
+        doorToDoorMinutes: 15,
+        distanceMeters: 2100,
+        freshness: {
+          status: "live",
+          source: "google_routes",
+          observedAt: new Date(nowSec * 1000).toISOString(),
+          ageSec: 0,
+        },
+        legs: [
+          {
+            kind: "ride",
+            durationMinutes: 11,
+            label: "Line 5 Eglinton",
+            agency: "TTC",
+            lineShortName: "5",
+          },
+          {
+            kind: "ride",
+            durationMinutes: 4,
+            label: "504 King",
+            agency: "TTC",
+            lineShortName: "504",
+          },
+        ],
+      });
+      expect(line5Routes).toEqual(["5"]);
+    });
+
+    it("protects against 0-entity subway flaps within 90s LKG TTL and rejects HTML-on-200 traps", async () => {
+      const t0 = new Date("2026-12-31T13:30:00.000Z");
+      const t0Sec = Math.floor(t0.getTime() / 1000);
+
+      const first = await fetchTtcSubway({
+        now: t0,
+        fetchImpl: vi.fn(async () => textResponse(buildTtcSubwayTextFixture(t0Sec - 10))),
+      });
+      expect(first.ok).toBe(true);
+      if (first.ok) {
+        expect(first.data.activeLines).toEqual(["1", "2", "4", "6"]);
+        expect(first.data.omittedLines).toEqual([...TTC_SUBWAY_OMITTED_LINES]);
+        expect(first.data.tripCount).toBe(4);
+        expect(first.data.stopUpdateCount).toBe(5);
+        expect(first.freshness.status).toBe("live");
+        expect(first.data.limitationNote).toContain("Line 5 Eglinton");
+      }
+
+      // 15 seconds later: upstream flaps to 0-entity empty header
+      const t1 = new Date("2026-12-31T13:30:15.000Z");
+      const t1Sec = Math.floor(t1.getTime() / 1000);
+      const flapped = await fetchTtcSubway({
+        now: t1,
+        bypassFreshCache: true,
+        fetchImpl: vi.fn(async () => textResponse(buildTtcEmptyFlapFixture(t1Sec))),
+      });
+      expect(flapped.ok).toBe(true);
+      if (flapped.ok) {
+        expect(flapped.data.activeLines).toEqual(["1", "2", "4", "6"]);
+        expect(flapped.data.tripCount).toBe(4);
+        expect(flapped.freshness.status).toBe("stale");
+        expect(flapped.freshness.degradedReason).toBe("FEED_FLAP_LKG");
+      }
+      expect(getCachedTtcSubwaySnapshot()?.data.tripCount).toBe(4);
+
+      // Cold cache HTML-on-200 error trap
+      resetTtcSubwayCache();
+      const htmlTrap = await fetchTtcSubway({
+        fetchImpl: vi.fn(async () => textResponse(TTC_HTML_TRAP_FIXTURE, 200, "text/html")),
+      });
+      expect(htmlTrap.ok).toBe(false);
+      if (!htmlTrap.ok) {
+        expect(htmlTrap.code).toBe("INVALID_RESPONSE");
+        expect(htmlTrap.provider).toBe("ttc_gtfsrt");
+      }
+    });
+
+    it("serves GET /api/ttc/status with parallel alerts + subway coverage, Line 5 & Phase 2 limitations, and handles partial/total outages", async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+
+      // 1. Healthy parallel feeds (works even under DEMO_ENV since TTC open data is keyless)
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("gtfsrt.ttc.ca/alerts")) {
+            return textResponse(buildTtcAlertsTextFixture(nowSec - 12));
+          }
+          if (url.includes("gtfsrt.ttc.ca/trips/subway")) {
+            return textResponse(buildTtcSubwayTextFixture(nowSec - 8));
+          }
+          return textResponse("Unexpected URL", 500);
+        }),
+      );
+
+      const healthyRes = await app.request(
+        new Request("https://local.test/api/ttc/status"),
+        undefined,
+        DEMO_ENV,
+      );
+      expect(healthyRes.status).toBe(200);
+      expect(healthyRes.headers.get("cache-control")).toBe("no-store");
+      expect(healthyRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(healthyRes.headers.get("x-frame-options")).toBe("DENY");
+      expect(healthyRes.headers.get("permissions-policy")).toBe(
+        "geolocation=(self), camera=(), microphone=()",
+      );
+
+      const healthy = (await healthyRes.json()) as TtcStatusResponse;
+      expect(healthy.ok).toBe(true);
+      expect(healthy.service).toBe("walk-or-wait");
+      expect(healthy.liveTtcStatus.alertsCount).toBe(4);
+      expect(healthy.liveTtcStatus.subwayLiveLines).toEqual(["1", "2", "4", "6"]);
+      expect(healthy.liveTtcStatus.freshness.status).toBe("live");
+      expect(healthy.subway.activeLines).toEqual(["1", "2", "4", "6"]);
+      expect(healthy.subway.lineTripCounts).toEqual({ "1": 1, "2": 1, "4": 1, "6": 1 });
+      expect(healthy.subway.omittedLines).toEqual(["5"]);
+      expect(healthy.subway.tripCount).toBe(4);
+      expect(healthy.subway.stopUpdateCount).toBe(5);
+      expect(healthy.limitations.some((l) => /line 5 eglinton/i.test(l))).toBe(true);
+      expect(healthy.limitations.some((l) => /phase 2/i.test(l))).toBe(true);
+      expect(healthy.attributions.some((a) => a.provider === "TTC Open Data")).toBe(true);
+
+      // 2. Partial failure: subway feed 503 while alerts remain healthy -> still 200 with limitation
+      resetTtcAlertsCache();
+      resetTtcSubwayCache();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("gtfsrt.ttc.ca/alerts")) {
+            return textResponse(buildTtcAlertsTextFixture(nowSec - 10));
+          }
+          return textResponse("Subway feed temporarily down", 503);
+        }),
+      );
+
+      const partialRes = await app.request(
+        new Request("https://local.test/api/ttc/status"),
+        undefined,
+        LIVE_ENV,
+      );
+      expect(partialRes.status).toBe(200);
+      const partial = (await partialRes.json()) as TtcStatusResponse;
+      expect(partial.liveTtcStatus.alertsCount).toBe(4);
+      expect(partial.subway.activeLines).toEqual([]);
+      expect(partial.subway.freshness.status).toBe("unavailable");
+      expect(
+        partial.limitations.some((l) =>
+          /subway train tracking is temporarily unavailable/i.test(l),
+        ),
+      ).toBe(true);
+
+      // 3. Total TTC feed outage -> explicit 503 UPSTREAMS_UNAVAILABLE with Retry-After
+      resetTtcAlertsCache();
+      resetTtcSubwayCache();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => textResponse("Service unavailable", 503)),
+      );
+
+      const outageRes = await app.request(
+        new Request("https://local.test/api/ttc/status"),
+        undefined,
+        LIVE_ENV,
+      );
+      expect(outageRes.status).toBe(503);
+      expect(Number(outageRes.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+      const err = (await outageRes.json()) as ApiError;
+      expect(err.code).toBe("UPSTREAMS_UNAVAILABLE");
+      expect(err.retryable).toBe(true);
+    });
+  });
+
+  describe("YRT / VIVA Binary Protobuf Alerts, Single-Flight Coalescing, GET /api/transit/status & Security Headers", () => {
+    it("decodes binary GTFS-RT YRT/VIVA alerts, protects 0-entity flaps via 90s LKG guard, and rejects HTML-on-200", async () => {
+      const t0 = new Date("2026-12-31T13:30:00.000Z");
+      const t0Sec = Math.floor(t0.getTime() / 1000);
+
+      const parsed = parseYrtAlertsBinary(buildYrtAlertsBinaryFixture(t0Sec - 10), t0);
+      expect(parsed.hasHeader).toBe(true);
+      expect(parsed.headerTimestampSec).toBe(t0Sec - 10);
+      expect(parsed.alerts.length).toBe(2);
+      expect(parsed.alerts[0]).toMatchObject({
+        id: "yrt-alert-viva-blue-delay",
+        agency: "VIVA",
+        severity: "major",
+        affectedRoutes: ["601"],
+      });
+      expect(parsed.alerts[1]).toMatchObject({
+        id: "yrt-alert-route-99-detour",
+        agency: "YRT",
+        severity: "minor",
+        affectedRoutes: ["99"],
+      });
+      expect(parseYrtAlertsBinary(YRT_HTML_TRAP_BYTES, t0).hasHeader).toBe(false);
+
+      const first = await fetchYrtAlerts({
+        now: t0,
+        fetchImpl: vi.fn(async () => binaryResponse(buildYrtAlertsBinaryFixture(t0Sec - 10))),
+      });
+      expect(first.ok).toBe(true);
+      if (first.ok) {
+        expect(first.data.length).toBe(2);
+        expect(first.freshness.status).toBe("live");
+        expect(first.freshness.source).toBe("yrt_gtfsrt");
+      }
+
+      // 20 seconds later: upstream flaps to 0-entity empty protobuf -> retains LKG alerts
+      const t1 = new Date("2026-12-31T13:30:20.000Z");
+      const t1Sec = Math.floor(t1.getTime() / 1000);
+      const flapped = await fetchYrtAlerts({
+        now: t1,
+        bypassFreshCache: true,
+        fetchImpl: vi.fn(async () => binaryResponse(buildYrtEmptyFlapBinaryFixture(t1Sec))),
+      });
+      expect(flapped.ok).toBe(true);
+      if (flapped.ok) {
+        expect(flapped.data.length).toBe(2);
+        expect(flapped.freshness.status).toBe("stale");
+        expect(flapped.freshness.degradedReason).toBe("FEED_FLAP_LKG");
+      }
+      expect(getCachedYrtAlertsSnapshot()?.alerts.length).toBe(2);
+
+      // Cold cache HTML-on-200 error trap
+      resetYrtAlertsCache();
+      const htmlTrap = await fetchYrtAlerts({
+        fetchImpl: vi.fn(async () => binaryResponse(YRT_HTML_TRAP_BYTES, 200, "text/html")),
+      });
+      expect(htmlTrap.ok).toBe(false);
+      if (!htmlTrap.ok) {
+        expect(htmlTrap.code).toBe("INVALID_RESPONSE");
+        expect(htmlTrap.provider).toBe("yrt_gtfsrt");
+      }
+    });
+
+    it("coalesces concurrent cold fetches via in-flight single-flight deduplication across TTC & YRT providers", async () => {
+      const now = new Date("2026-12-31T13:30:00.000Z");
+      const nowSec = Math.floor(now.getTime() / 1000);
+
+      let ttcAlertsCalls = 0;
+      const ttcAlertsFetch = vi.fn(async () => {
+        ttcAlertsCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return textResponse(buildTtcAlertsTextFixture(nowSec - 5));
+      });
+      const [a1, a2] = await Promise.all([
+        fetchTtcAlerts({ now, fetchImpl: ttcAlertsFetch }),
+        fetchTtcAlerts({ now, fetchImpl: ttcAlertsFetch }),
+      ]);
+      expect(ttcAlertsCalls).toBe(1);
+      expect(a1.ok && a2.ok).toBe(true);
+
+      let ttcSubwayCalls = 0;
+      const ttcSubwayFetch = vi.fn(async () => {
+        ttcSubwayCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return textResponse(buildTtcSubwayTextFixture(nowSec - 5));
+      });
+      const [s1, s2] = await Promise.all([
+        fetchTtcSubway({ now, fetchImpl: ttcSubwayFetch }),
+        fetchTtcSubway({ now, fetchImpl: ttcSubwayFetch }),
+      ]);
+      expect(ttcSubwayCalls).toBe(1);
+      expect(s1.ok && s2.ok).toBe(true);
+
+      let yrtAlertsCalls = 0;
+      const yrtAlertsFetch = vi.fn(async () => {
+        yrtAlertsCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return binaryResponse(buildYrtAlertsBinaryFixture(nowSec - 5));
+      });
+      const [y1, y2] = await Promise.all([
+        fetchYrtAlerts({ now, fetchImpl: yrtAlertsFetch }),
+        fetchYrtAlerts({ now, fetchImpl: yrtAlertsFetch }),
+      ]);
+      expect(yrtAlertsCalls).toBe(1);
+      expect(y1.ok && y2.ok).toBe(true);
+    });
+
+    it("serves GTA-wide GET /api/transit/status with TTC + YRT/VIVA feeds, lineTripCounts, and partial/total outage handling", async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("gtfsrt.ttc.ca/alerts")) {
+            return textResponse(buildTtcAlertsTextFixture(nowSec - 10));
+          }
+          if (url.includes("gtfsrt.ttc.ca/trips/subway")) {
+            return textResponse(buildTtcSubwayTextFixture(nowSec - 8));
+          }
+          if (url.includes("rtu.york.ca/gtfsrealtime/ServiceAlerts")) {
+            return binaryResponse(buildYrtAlertsBinaryFixture(nowSec - 6));
+          }
+          return textResponse("Unexpected URL", 500);
+        }),
+      );
+
+      const res = await app.request(
+        new Request("https://local.test/api/transit/status"),
+        undefined,
+        DEMO_ENV,
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("permissions-policy")).toBe(
+        "geolocation=(self), camera=(), microphone=()",
+      );
+      expect(res.headers.get("cache-control")).toBe("no-store");
+
+      const body = (await res.json()) as TransitStatusResponse;
+      expect(body.ok).toBe(true);
+      expect(body.agencies.ttc.alertsCount).toBe(4);
+      expect(body.agencies.ttc.subway.activeLines).toEqual(["1", "2", "4", "6"]);
+      expect(body.agencies.ttc.subway.lineTripCounts).toEqual({
+        "1": 1,
+        "2": 1,
+        "4": 1,
+        "6": 1,
+      });
+      expect(body.agencies.ttc.subway.omittedLines).toEqual(["5"]);
+      expect(body.agencies.yrtViva.alertsCount).toBe(2);
+      expect(body.agencies.yrtViva.freshness.status).toBe("live");
+      expect(body.alerts.length).toBe(6);
+      expect(body.attributions.some((a) => a.provider === "TTC Open Data")).toBe(true);
+      expect(body.attributions.some((a) => a.provider === "YRT / VIVA")).toBe(true);
+      expect(body.limitations.some((l) => /line 5 eglinton/i.test(l))).toBe(true);
+      expect(body.limitations.some((l) => /go transit/i.test(l))).toBe(true);
+
+      // Partial outage: YRT 503 while TTC remains live -> still 200 with YRT limitation
+      resetTtcAlertsCache();
+      resetTtcSubwayCache();
+      resetYrtAlertsCache();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("gtfsrt.ttc.ca/alerts")) {
+            return textResponse(buildTtcAlertsTextFixture(nowSec - 10));
+          }
+          if (url.includes("gtfsrt.ttc.ca/trips/subway")) {
+            return textResponse(buildTtcSubwayTextFixture(nowSec - 8));
+          }
+          return textResponse("YRT feed unavailable", 503);
+        }),
+      );
+
+      const partialRes = await app.request(
+        new Request("https://local.test/api/transit/status"),
+        undefined,
+        LIVE_ENV,
+      );
+      expect(partialRes.status).toBe(200);
+      const partial = (await partialRes.json()) as TransitStatusResponse;
+      expect(partial.agencies.ttc.alertsCount).toBe(4);
+      expect(partial.agencies.yrtViva.freshness.status).toBe("unavailable");
+      expect(
+        partial.limitations.some((l) =>
+          /yrt\/viva service alerts are temporarily unavailable/i.test(l),
+        ),
+      ).toBe(true);
+
+      // Total GTA transit feed outage -> explicit 503 UPSTREAMS_UNAVAILABLE
+      resetTtcAlertsCache();
+      resetTtcSubwayCache();
+      resetYrtAlertsCache();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => textResponse("Service unavailable", 503)),
+      );
+      const outageRes = await app.request(
+        new Request("https://local.test/api/transit/status"),
+        undefined,
+        LIVE_ENV,
+      );
+      expect(outageRes.status).toBe(503);
+      expect(Number(outageRes.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    });
+
+    it("matches live YRT/VIVA alerts (Viva Blue <-> route 601) and attaches YRT / VIVA attribution on live /api/compare", async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("routes.googleapis.com/directions/v2:computeRoutes")) {
+            const body = JSON.parse(String(init?.body ?? "{}")) as { travelMode?: string };
+            if (body.travelMode === "WALK") {
+              return jsonResponse(GOOGLE_ROUTES_WALK_LONG_FIXTURE);
+            }
+            if (body.travelMode === "TRANSIT") {
+              return jsonResponse(GOOGLE_ROUTES_TRANSIT_VIVA_BLUE_FIXTURE);
+            }
+            return jsonResponse(GOOGLE_ROUTES_DRIVE_FIXTURE);
+          }
+          if (url.includes("gtfsrt.ttc.ca/alerts")) {
+            return textResponse(buildTtcAlertsTextFixture(nowSec - 10));
+          }
+          if (url.includes("gtfsrt.ttc.ca/trips/subway")) {
+            return textResponse(buildTtcSubwayTextFixture(nowSec - 8));
+          }
+          if (url.includes("rtu.york.ca/gtfsrealtime/ServiceAlerts")) {
+            return binaryResponse(buildYrtAlertsBinaryFixture(nowSec - 6));
+          }
+          return textResponse("Unexpected URL", 500);
+        }),
+      );
+
+      const res = await app.request(
+        postJson("/api/compare", {
+          origin: GTA_TEST_PLACES.finchStation,
+          destination: GTA_TEST_PLACES.vaughanMetro,
+        }),
+        undefined,
+        LIVE_ENV,
+      );
+
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as CompareResponse;
+      expect(
+        data.alerts.some(
+          (a) =>
+            a.id === "yrt-alert-viva-blue-delay" &&
+            a.agency === "VIVA" &&
+            a.affectedRoutes.includes("601"),
+        ),
+      ).toBe(true);
+      const transit = data.estimates.find((e) => e.mode === "transit");
+      expect(transit?.activeAlerts?.some((a) => a.id === "yrt-alert-viva-blue-delay")).toBe(true);
+      expect(data.attributions.some((a) => a.provider === "YRT / VIVA")).toBe(true);
+      expect(data.attributions.some((a) => a.provider === "Google Maps")).toBe(true);
+    });
+
+    it("emits Permissions-Policy on API routes and strict CSP + Permissions-Policy on Worker-served HTML assets", async () => {
+      const apiRes = await app.request(
+        new Request("https://local.test/api/health"),
+        undefined,
+        DEMO_ENV,
+      );
+      expect(apiRes.status).toBe(200);
+      expect(apiRes.headers.get("permissions-policy")).toBe(
+        "geolocation=(self), camera=(), microphone=()",
+      );
+
+      const htmlRes = await app.request(new Request("https://local.test/"), undefined, {
+        ...DEMO_ENV,
+        ASSETS: {
+          fetch: async () =>
+            new Response("<!doctype html><html><body>OK</body></html>", {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }),
+        },
+      });
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("permissions-policy")).toBe(
+        "geolocation=(self), camera=(), microphone=()",
+      );
+      const csp = htmlRes.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).toContain("manifest-src 'self'");
+      expect(csp).not.toContain("'unsafe-eval'");
+    });
+  });
+
   describe("10-Scenario Fault Injection & Graceful Degradation (FR-07, NFR-02)", () => {
     it("falls back to Haversine walk estimate when Google Walk fails while Transit/Drive succeed", async () => {
       const nowSec = Math.floor(Date.now() / 1000);
@@ -713,8 +1333,11 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url =
             typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-          if (url.includes("gtfsrt.ttc.ca")) {
+          if (url.includes("gtfsrt.ttc.ca/alerts")) {
             return textResponse(buildTtcAlertsTextFixture(nowSec));
+          }
+          if (url.includes("gtfsrt.ttc.ca/trips/subway")) {
+            return textResponse(buildTtcSubwayTextFixture(nowSec));
           }
           const body = JSON.parse(String(init?.body ?? "{}")) as { travelMode?: string };
           if (body.travelMode === "WALK") {
@@ -753,8 +1376,11 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url =
             typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-          if (url.includes("gtfsrt.ttc.ca")) {
+          if (url.includes("gtfsrt.ttc.ca/alerts")) {
             return textResponse(buildTtcAlertsTextFixture(nowSec));
+          }
+          if (url.includes("gtfsrt.ttc.ca/trips/subway")) {
+            return textResponse(buildTtcSubwayTextFixture(nowSec));
           }
           const body = JSON.parse(String(init?.body ?? "{}")) as {
             travelMode?: string;
@@ -885,7 +1511,9 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
       vi.stubGlobal(
         "fetch",
         vi.fn(async () => {
-          throw new Error(`Upstream failure with key=${TEST_LIVE_KEY} at 43.6453,-79.3806`);
+          throw new Error(
+            `Upstream failure with key=${TEST_LIVE_KEY} bearer=${TEST_JEV_KEY} at 43.6453,-79.3806`,
+          );
         }),
       );
 
@@ -895,17 +1523,22 @@ describe("Walk-or-Wait Worker API Contract, ToS & Fault-Injection Suite (workerd
           destination: GTA_TEST_PLACES.eatonCentre,
         }),
         undefined,
-        LIVE_ENV,
+        {
+          ...LIVE_ENV,
+          TYPESAFE_API_KEY: TEST_JEV_KEY,
+        },
       );
       expect(res.status).toBe(503);
       const responseText = await res.text();
       const combinedLogs = logEntries.join("\n");
 
       expect(responseText).not.toContain(TEST_LIVE_KEY);
+      expect(responseText).not.toContain(TEST_JEV_KEY);
       expect(responseText).not.toContain("43.6453");
       expect(responseText).not.toContain("-79.3806");
 
       expect(combinedLogs).not.toContain(TEST_LIVE_KEY);
+      expect(combinedLogs).not.toContain(TEST_JEV_KEY);
       expect(combinedLogs).not.toContain("43.6453");
       expect(combinedLogs).not.toContain("-79.3806");
       expect(logEntries.length).toBeGreaterThan(0);

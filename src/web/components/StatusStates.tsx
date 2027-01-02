@@ -1,76 +1,89 @@
 import { AlertCircle, AlertTriangle, Info, Loader2, RefreshCw } from "lucide-react";
-import type { ApiError, AttributionNotice } from "../../shared/types.ts";
+import type { ApiError, AttributionNotice, LiveTtcStatus } from "../../shared/types.ts";
 
-export function DemoModeBanner() {
-  return (
-    <div
-      role="status"
-      data-testid="demo-mode-banner"
-      className="flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-sm"
-      style={{
-        backgroundColor: "var(--color-paper-2)",
-        borderColor: "var(--color-rule)",
-        color: "var(--color-ink-2)",
-      }}
-    >
-      <Info
-        className="mt-0.5 h-4 w-4 shrink-0"
-        style={{ color: "var(--color-accent)" }}
-        aria-hidden="true"
-      />
-      <p className="m-0">
-        <strong style={{ color: "var(--color-ink)" }}>Simulated GTA demo data:</strong> These times,
-        departures and service conditions are examples. Do not use them to plan a real trip.
-      </p>
-    </div>
-  );
+interface StatusNoticeProps {
+  demoMode: boolean;
+  degradedNotices: string[];
+  isStale: boolean;
+  liveTtcStatus?: LiveTtcStatus;
 }
 
-interface DegradedBannerProps {
-  notices: string[];
-  onRefresh: () => void;
-  isLoading: boolean;
-}
-
-export function DegradedBanner({ notices, onRefresh, isLoading }: DegradedBannerProps) {
-  if (notices.length === 0) {
+/**
+ * Single calm inline disclosure strip.
+ * Never stacks separate Demo + Degraded + Stale banners on top of each other.
+ */
+export function StatusNotice({
+  demoMode,
+  degradedNotices,
+  isStale,
+  liveTtcStatus,
+}: StatusNoticeProps) {
+  const hasDegraded = degradedNotices.length > 0;
+  if (!demoMode && !hasDegraded && !isStale) {
     return null;
   }
 
+  const primaryNotice = degradedNotices[0];
+  const isWarning = hasDegraded || isStale;
+
   return (
     <div
       role="status"
-      data-testid="degraded-banner"
-      className="flex flex-col gap-3 rounded-2xl border p-4"
-      style={{
-        backgroundColor: "var(--color-warn-bg)",
-        borderColor: "var(--color-warn-border)",
-        color: "var(--color-warn-ink)",
-      }}
+      data-testid="status-notice"
+      className="flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm leading-snug"
+      style={
+        isWarning
+          ? {
+              backgroundColor: "var(--color-warn-bg)",
+              borderColor: "var(--color-warn-border)",
+              color: "var(--color-warn-ink)",
+            }
+          : {
+              backgroundColor: "var(--color-paper-2)",
+              borderColor: "var(--color-rule)",
+              color: "var(--color-ink-2)",
+            }
+      }
     >
-      <div className="flex items-start gap-2.5">
-        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-        <div className="flex min-w-0 flex-col gap-1">
-          <p className="m-0 text-sm font-bold">Some live transit or traffic data is limited</p>
-          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
-            {notices.map((notice) => (
-              <li key={notice}>{notice}</li>
-            ))}
-          </ul>
-        </div>
-      </div>
+      {isWarning ? (
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      ) : (
+        <Info
+          className="mt-0.5 h-4 w-4 shrink-0"
+          style={{ color: "var(--color-accent)" }}
+          aria-hidden="true"
+        />
+      )}
 
-      <div>
-        <button
-          type="button"
-          disabled={isLoading}
-          onClick={onRefresh}
-          className="wow-btn-secondary inline-flex min-h-[44px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium"
-        >
-          <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Refresh live data</span>
-        </button>
-      </div>
+      <p className="m-0 min-w-0">
+        {isStale ? (
+          <span data-testid="stale-result-notice">
+            <strong style={{ color: "var(--color-warn-ink)" }}>Times are over 3 min old</strong> —
+            refresh for current arrivals.
+            {demoMode || hasDegraded ? " " : ""}
+          </span>
+        ) : null}
+
+        {demoMode ? (
+          <span data-testid="demo-mode-banner">
+            <strong style={{ color: isWarning ? "var(--color-warn-ink)" : "var(--color-ink)" }}>
+              Sample GTA data:
+            </strong>{" "}
+            {hasDegraded || isStale
+              ? "Example times only (not for real trips)."
+              : "Example times only — do not use for real trip planning."}
+            {hasDegraded ? " " : ""}
+          </span>
+        ) : null}
+
+        {hasDegraded && primaryNotice ? (
+          <span data-testid="degraded-banner">{primaryNotice}</span>
+        ) : null}
+
+        {!demoMode && !hasDegraded && !isStale && liveTtcStatus?.note ? (
+          <span>{liveTtcStatus.note}</span>
+        ) : null}
+      </p>
     </div>
   );
 }
@@ -85,7 +98,7 @@ export function LoadingSkeleton({ onCancel }: LoadingSkeletonProps) {
       role="status"
       data-testid="loading-skeleton"
       aria-label="Checking walking, public transit, and driving times"
-      className="flex flex-col gap-3"
+      className="flex flex-col gap-2.5"
     >
       <div className="flex items-center justify-between gap-3">
         <p
@@ -97,23 +110,23 @@ export function LoadingSkeleton({ onCancel }: LoadingSkeletonProps) {
             style={{ color: "var(--color-accent)" }}
             aria-hidden="true"
           />
-          <span>Checking walking, transit, and driving times…</span>
+          <span>Checking options…</span>
         </p>
 
         <button
           type="button"
           onClick={onCancel}
-          className="wow-btn-quiet inline-flex min-h-[44px] cursor-pointer items-center rounded-lg px-3 text-sm font-medium"
+          className="wow-btn-quiet inline-flex min-h-[44px] cursor-pointer items-center rounded-xl px-3 text-sm font-medium"
         >
           Cancel
         </button>
       </div>
 
-      {/* Fixed heights preserve layout geometry to keep CLS near zero */}
-      <div className="wow-skeleton-pulse h-[144px] rounded-2xl" aria-hidden="true" />
-      <div className="wow-skeleton-pulse h-[120px] rounded-2xl" aria-hidden="true" />
-      <div className="wow-skeleton-pulse h-[120px] rounded-2xl" aria-hidden="true" />
-      <div className="wow-skeleton-pulse h-[120px] rounded-2xl" aria-hidden="true" />
+      {/* Fixed heights match simplified Verdict + 3 compact Mode cards for near-zero CLS */}
+      <div className="wow-skeleton-pulse h-[116px] rounded-2xl" aria-hidden="true" />
+      <div className="wow-skeleton-pulse h-[96px] rounded-2xl" aria-hidden="true" />
+      <div className="wow-skeleton-pulse h-[96px] rounded-2xl" aria-hidden="true" />
+      <div className="wow-skeleton-pulse h-[96px] rounded-2xl" aria-hidden="true" />
     </div>
   );
 }
@@ -129,21 +142,18 @@ export function ErrorPanel({ error, onRetry, onEditTrip }: ErrorPanelProps) {
     <div
       role="alert"
       data-testid="error-panel"
-      className="flex flex-col gap-4 rounded-2xl border p-5"
+      className="flex flex-col gap-3 rounded-2xl border p-4"
       style={{
         backgroundColor: "var(--color-error-bg)",
         borderColor: "var(--color-error-border)",
         color: "var(--color-error-ink)",
       }}
     >
-      <div className="flex items-start gap-3">
+      <div className="flex items-start gap-2.5">
         <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
         <div className="min-w-0">
-          <h2 className="m-0 text-lg font-bold">Could not compare travel options</h2>
-          <p className="m-0 mt-1 max-w-[56ch] text-sm leading-relaxed">{error.message}</p>
-          <p className="m-0 mt-1 text-sm">
-            Your starting point and destination are kept above so you can retry without retyping.
-          </p>
+          <h2 className="m-0 text-base font-bold">Could not load travel times</h2>
+          <p className="m-0 mt-1 max-w-[54ch] text-sm leading-snug">{error.message}</p>
         </div>
       </div>
 
@@ -171,55 +181,28 @@ export function ErrorPanel({ error, onRetry, onEditTrip }: ErrorPanelProps) {
   );
 }
 
-export function IdlePrompt() {
-  return (
-    <div
-      className="flex flex-col gap-1.5 rounded-2xl p-5"
-      style={{
-        backgroundColor: "var(--color-paper-2)",
-        color: "var(--color-ink)",
-      }}
-    >
-      <h2 className="m-0 text-lg font-bold" style={{ textWrap: "balance" }}>
-        Ready to compare
-      </h2>
-      <p
-        className="m-0 max-w-[58ch] text-sm leading-relaxed"
-        style={{ color: "var(--color-ink-2)", textWrap: "pretty" }}
-      >
-        Enter a GTA starting point and destination above, or pick an example trip, to see whether
-        walking, waiting for transit, or driving makes the most sense right now.
-      </p>
-    </div>
-  );
-}
-
 interface AttributionFooterProps {
   attributions: AttributionNotice[];
-  demoMode: boolean;
 }
 
-export function AttributionFooter({ attributions, demoMode }: AttributionFooterProps) {
+export function AttributionFooter({ attributions }: AttributionFooterProps) {
   return (
     <footer
       data-testid="attribution-footer"
-      className="mx-auto max-w-[42.5rem] border-t px-4 pb-8 pt-4 text-sm"
+      className="mx-auto w-full max-w-[38rem] border-t px-4 py-4 text-xs"
       style={{
         borderColor: "var(--color-rule)",
         color: "var(--color-muted)",
       }}
     >
       {attributions.length > 0 ? (
-        <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {attributions.map((notice) => (
-            <li
+            <span
               key={`${notice.provider}-${notice.text}`}
-              className="flex flex-wrap items-center gap-x-2 gap-y-1"
+              className="inline-flex flex-wrap gap-1.5"
             >
-              <span>
-                <strong style={{ color: "var(--color-ink-2)" }}>{notice.provider}:</strong>{" "}
-                {notice.text}
-              </span>
+              <span>{notice.provider}</span>
               {notice.termsUrl ? (
                 <a
                   href={notice.termsUrl}
@@ -242,15 +225,11 @@ export function AttributionFooter({ attributions, demoMode }: AttributionFooterP
                   Privacy
                 </a>
               ) : null}
-            </li>
+            </span>
           ))}
-        </ul>
+        </div>
       ) : (
-        <p className="m-0">
-          Walk or Wait compares walking, public transit (TTC, GO Transit, VIVA), and driving across
-          the Greater Toronto Area.
-          {demoMode ? " Demo mode displays simulated GTA routes when live keys are unset." : ""}
-        </p>
+        <p className="m-0">Walk-or-Wait · Greater Toronto Area</p>
       )}
     </footer>
   );

@@ -104,6 +104,10 @@ export interface ModeEstimate {
   status: ModeAvailability;
   /** Door-to-door trip duration in minutes when available; null when unavailable. */
   doorToDoorMinutes: number | null;
+  /** Optional honest lower bound in minutes when travel time is uncertain. */
+  minMinutes?: number;
+  /** Optional honest upper bound in minutes when travel time is uncertain. */
+  maxMinutes?: number;
   distanceMeters: number | null;
   freshness: FeedFreshness;
   legs: TripLeg[];
@@ -144,6 +148,10 @@ export interface ModeScore {
   mode: TravelMode;
   available: boolean;
   rawMinutes: number | null;
+  /** Deterministic lower bound in minutes when available (minMinutes <= rawMinutes). */
+  minMinutes?: number;
+  /** Deterministic upper bound in minutes when available (rawMinutes <= maxMinutes). */
+  maxMinutes?: number;
   effectiveMinutes: number | null;
   penalties: ScorePenalty[];
   /** Short commuter-facing callouts for the mode card. */
@@ -151,6 +159,8 @@ export interface ModeScore {
 }
 
 export type DecisionConfidence = "clear" | "close_call" | "degraded";
+
+export type RecommendationDataBasis = "live" | "mixed" | "estimated" | "simulated";
 
 export type AlertJudgment =
   | { status: "assessed"; probability: number }
@@ -160,12 +170,16 @@ export interface CompareRecommendation {
   recommendedMode: TravelMode | null;
   runnerUpMode: TravelMode | null;
   confidence: DecisionConfidence;
+  /** Explicit summary of what real or simulated data grounded this recommendation. */
+  dataBasis: RecommendationDataBasis;
+  /** 0–3 concise, plain-English statements of concrete limitations or assumptions. */
+  limitations: string[];
   alertJudgment?: AlertJudgment;
   closeCall: boolean;
   degradedData: boolean;
   /** Scannable action headline in plain English. */
   headline: string;
-  /** Plain-language explanation with zero technical/math jargon. */
+  /** One crisp plain-language sentence with zero technical/math jargon. */
   rationale: string;
   /** Concrete trade-offs comparing the top options. */
   tradeOffs: string[];
@@ -202,6 +216,13 @@ export interface AttributionNotice {
   privacyUrl?: string;
 }
 
+export interface LiveTtcStatus {
+  alertsCount: number;
+  subwayLiveLines: string[];
+  freshness: FeedFreshness;
+  note: string;
+}
+
 export interface CompareResponse {
   requestId: string;
   generatedAt: string;
@@ -214,6 +235,8 @@ export interface CompareResponse {
   alerts: TransitAlertSummary[];
   degradedNotices: string[];
   attributions: AttributionNotice[];
+  /** Optional real keyless live TTC status, kept explicitly separate from routing estimates. */
+  liveTtcStatus?: LiveTtcStatus;
 }
 
 export interface AutocompleteRequest {

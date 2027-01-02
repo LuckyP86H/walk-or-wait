@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Walk-or-Wait">
+  <rect width="128" height="128" rx="28" fill="#186947" />
+  <g fill="none" stroke="#f7fbf9" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="38" cy="90" r="10" />
+    <circle cx="90" cy="38" r="10" fill="#f7fbf9" />
+    <path d="M48 90h24a18 18 0 0 0 0-36H56a18 18 0 0 1 0-36h24" />
+  </g>
+</svg>

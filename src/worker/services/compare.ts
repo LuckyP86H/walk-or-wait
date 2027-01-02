@@ -22,6 +22,18 @@ import {
   matchAlertsForTransitEstimate,
   TTC_OPEN_DATA_ATTRIBUTION,
 } from "../providers/ttc-alerts.ts";
+import {
+  extractTtcSubwayRouteIds,
+  fetchTtcSubway,
+  TTC_SUBWAY_OMITTED_LINES,
+} from "../providers/ttc-subway.ts";
+import {
+  fetchYrtAlerts,
+  hasYrtOrVivaTransitLeg,
+  matchYrtAlertsForTransitEstimate,
+  YRT_VIVA_ATTRIBUTION,
+} from "../providers/yrt-alerts.ts";
+import { buildLiveTtcStatus } from "./ttc-status.ts";
 
 export interface CompareDependencies {
   fetchImpl?: typeof fetch;
@@ -89,7 +101,7 @@ function buildHaversineWalkEstimate(
 
 function unwrapSettled<T>(
   settled: PromiseSettledResult<ProviderResult<T>>,
-  provider: "google_routes" | "ttc_alerts",
+  provider: "google_routes" | "ttc_alerts" | "ttc_gtfsrt" | "yrt_gtfsrt",
 ): ProviderResult<T> {
   if (settled.status === "fulfilled") {
     return settled.value;
@@ -181,17 +193,21 @@ export async function executeCompare(
     : null;
 
   const alertsPromise = fetchTtcAlerts({ fetchImpl, now });
+  const subwayPromise = fetchTtcSubway({ fetchImpl, now });
 
-  const [walkSettled, transitSettled, driveSettled, alertsSettled] = await Promise.allSettled([
-    walkPromise,
-    transitPromise,
-    drivePromise ?? Promise.resolve(null),
-    alertsPromise,
-  ]);
+  const [walkSettled, transitSettled, driveSettled, alertsSettled, subwaySettled] =
+    await Promise.allSettled([
+      walkPromise,
+      transitPromise,
+      drivePromise ?? Promise.resolve(null),
+      alertsPromise,
+      subwayPromise,
+    ]);
 
   const walkResult = unwrapSettled(walkSettled, "google_routes");
   const transitResult = unwrapSettled(transitSettled, "google_routes");
   const alertsResult = unwrapSettled(alertsSettled, "ttc_alerts");
+  const subwayResult = unwrapSettled(subwaySettled, "ttc_gtfsrt");
 
   let driveResult: ProviderResult<ModeEstimate> | null = null;
   if (includeDrive && driveSettled.status === "fulfilled" && driveSettled.value !== null) {
@@ -282,9 +298,13 @@ export async function executeCompare(
     degradedNotices.push("Live transit routing did not respond — comparing remaining options.");
   }
 
-  // TTC service alerts enrichment
-  if (alertsResult.ok) {
+  // TTC service alerts & live subway coverage enrichment
+  const liveTtcStatus = buildLiveTtcStatus(alertsResult, subwayResult, nowIso);
+  if (alertsResult.ok || subwayResult.ok) {
     attributions.push(TTC_OPEN_DATA_ATTRIBUTION);
+  }
+
+  if (alertsResult.ok) {
     if (alertsResult.freshness.degradedReason === "FEED_FLAP_LKG") {
       degradedNotices.push(
         "TTC alert feed briefly interrupted — using recently cached service alerts.",
@@ -301,6 +321,89 @@ export async function executeCompare(
     }
   } else {
     degradedNotices.push("Live TTC service alerts are temporarily unavailable.");
+  }
+
+  if (transitEstimate.status === "available") {
+    const subwayLines = extractTtcSubwayRouteIds(transitEstimate);
+    if (subwayLines.length > 0) {
+      const usesOmittedLine = subwayLines.some((line) =>
+        (TTC_SUBWAY_OMITTED_LINES as readonly string[]).includes(line),
+      );
+      const hasLiveSubwayForAllLines =
+        subwayResult.ok &&
+        subwayResult.data.tripCount > 0 &&
+        subwayLines.every((line) => subwayResult.data.activeLines.includes(line));
+
+      if (usesOmittedLine) {
+        transitEstimate = {
+          ...transitEstimate,
+          freshness: {
+            status: "scheduled",
+            source: "google_routes",
+            observedAt: nowIso,
+            ageSec: 0,
+            degradedReason: "SUBWAY_NO_LIVE",
+          },
+        };
+        degradedNotices.push(
+          "Live TTC train tracking is not available for Line 5 Eglinton — showing scheduled times.",
+        );
+      } else if (!hasLiveSubwayForAllLines) {
+        transitEstimate = {
+          ...transitEstimate,
+          freshness: {
+            status: "scheduled",
+            source: "google_routes",
+            observedAt: nowIso,
+            ageSec: 0,
+            degradedReason: "SUBWAY_NO_LIVE",
+          },
+        };
+        degradedNotices.push(
+          "Live TTC subway train tracking is temporarily unavailable — showing scheduled times.",
+        );
+      } else if (
+        subwayResult.ok &&
+        (subwayResult.freshness.status === "stale" ||
+          subwayResult.freshness.degradedReason === "FEED_FLAP_LKG")
+      ) {
+        transitEstimate = {
+          ...transitEstimate,
+          freshness: {
+            status: "stale",
+            source: "ttc_gtfsrt",
+            observedAt: subwayResult.freshness.observedAt,
+            ageSec: subwayResult.freshness.ageSec,
+            degradedReason: subwayResult.freshness.degradedReason ?? "FEED_FLAP_LKG",
+          },
+        };
+        degradedNotices.push(
+          "TTC subway live feed briefly dropped — using recently cached subway status.",
+        );
+      }
+    }
+  }
+
+  if (transitEstimate.status === "available" && hasYrtOrVivaTransitLeg(transitEstimate)) {
+    const yrtAlertsResult = await fetchYrtAlerts({ fetchImpl, now });
+    if (yrtAlertsResult.ok) {
+      attributions.push(YRT_VIVA_ATTRIBUTION);
+      if (yrtAlertsResult.freshness.degradedReason === "FEED_FLAP_LKG") {
+        degradedNotices.push(
+          "YRT/VIVA alert feed briefly interrupted — using recently cached service alerts.",
+        );
+      }
+      const matchedYrt = matchYrtAlertsForTransitEstimate(transitEstimate, yrtAlertsResult.data);
+      if (matchedYrt.length > 0) {
+        matchedAlerts = [...matchedAlerts, ...matchedYrt];
+        transitEstimate = {
+          ...transitEstimate,
+          activeAlerts: matchedAlerts,
+        };
+      }
+    } else {
+      degradedNotices.push("Live YRT/VIVA service alerts are temporarily unavailable.");
+    }
   }
 
   // Drive estimate (if requested)
@@ -368,6 +471,7 @@ export async function executeCompare(
       alerts: matchedAlerts,
       degradedNotices,
       attributions,
+      ...(liveTtcStatus ? { liveTtcStatus } : {}),
     },
   };
 }

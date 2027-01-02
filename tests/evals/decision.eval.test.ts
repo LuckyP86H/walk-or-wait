@@ -33,7 +33,7 @@ function makeCleanLiveEstimate(mode: TravelMode, minutes: number): ModeEstimate 
   };
 }
 
-describe("Walk-or-Wait Golden Commute Scenarios (28 GTA cases)", () => {
+describe("Walk-or-Wait Golden Commute Scenarios (32 GTA cases)", () => {
   it("contains at least 25 diverse scenarios covering all GTA categories", () => {
     expect(GOLDEN_SCENARIOS.length).toBeGreaterThanOrEqual(25);
     const categories = new Set(GOLDEN_SCENARIOS.map((s) => s.category));
@@ -42,7 +42,11 @@ describe("Walk-or-Wait Golden Commute Scenarios (28 GTA cases)", () => {
 
   for (const scenario of GOLDEN_SCENARIOS) {
     it(`${scenario.id}: ${scenario.name}`, () => {
-      const result = scoreAndRecommend(scenario.estimates, scenario.options);
+      const result = scoreAndRecommend(
+        scenario.estimates,
+        scenario.options,
+        scenario.alertJudgment,
+      );
 
       expect(result.recommendedMode).toBe(scenario.expectedWinner);
       if (result.recommendedMode !== null) {
@@ -56,6 +60,12 @@ describe("Walk-or-Wait Golden Commute Scenarios (28 GTA cases)", () => {
       }
       if (scenario.expectedConfidence !== undefined) {
         expect(result.confidence).toBe(scenario.expectedConfidence);
+      }
+      if (scenario.expectedDataBasis !== undefined) {
+        expect(result.dataBasis).toBe(scenario.expectedDataBasis);
+      }
+      if (scenario.minLimitationsCount !== undefined) {
+        expect(result.limitations.length).toBeGreaterThanOrEqual(scenario.minLimitationsCount);
       }
     });
   }
@@ -205,6 +215,153 @@ describe("Decision Engine Hard Property Invariants (FR-04, NFR-03)", () => {
     expect(result.scores.find((s) => s.mode === "transit")?.available).toBe(false);
     expect(result.scores.find((s) => s.mode === "drive")?.available).toBe(false);
     expect(JSON.stringify(result)).not.toMatch(/\bNaN\b/);
+  });
+});
+
+describe("Trustworthiness, Uncertainty Ranges & Confidence Calibration", () => {
+  it("Uncertainty bounds invariant: minMinutes <= rawMinutes <= maxMinutes for every available mode across all golden scenarios", () => {
+    for (const scenario of GOLDEN_SCENARIOS) {
+      const result = scoreAndRecommend(
+        scenario.estimates,
+        scenario.options,
+        scenario.alertJudgment,
+      );
+      expect(result.limitations.length).toBeLessThanOrEqual(3);
+
+      for (const score of result.scores) {
+        if (!score.available || score.rawMinutes === null) {
+          expect(score.minMinutes).toBeUndefined();
+          expect(score.maxMinutes).toBeUndefined();
+          continue;
+        }
+        expect(typeof score.minMinutes).toBe("number");
+        expect(typeof score.maxMinutes).toBe("number");
+        expect(score.minMinutes).toBeLessThanOrEqual(score.rawMinutes);
+        expect(score.rawMinutes).toBeLessThanOrEqual(score.maxMinutes ?? -1);
+      }
+    }
+  });
+
+  it("Clean live walk & direct unpenalized live transit keep exact tight bounds (min === raw === max)", () => {
+    const result = scoreAndRecommend([
+      makeCleanLiveEstimate("walk", 18),
+      { ...makeCleanLiveEstimate("transit", 10), transferCount: 0 },
+    ]);
+
+    expect(result.confidence).toBe("clear");
+    expect(result.dataBasis).toBe("live");
+    for (const score of result.scores) {
+      expect(score.minMinutes).toBe(score.rawMinutes);
+      expect(score.maxMinutes).toBe(score.rawMinutes);
+    }
+  });
+
+  it("Clamps caller-provided minMinutes/maxMinutes defensively to min <= raw <= max", () => {
+    const result = scoreAndRecommend([
+      { ...makeCleanLiveEstimate("walk", 15), minMinutes: 25, maxMinutes: 10 },
+      { ...makeCleanLiveEstimate("transit", 22), minMinutes: 19, maxMinutes: 30 },
+    ]);
+    const walkScore = result.scores.find((s) => s.mode === "walk");
+    expect(walkScore?.minMinutes).toBeLessThanOrEqual(15);
+    expect(walkScore?.maxMinutes).toBeGreaterThanOrEqual(15);
+  });
+
+  it("Overlapping [minMinutes, maxMinutes] ranges NEVER return confidence: 'clear' and note the overlap", () => {
+    const result = scoreAndRecommend([
+      { ...makeCleanLiveEstimate("walk", 20), minMinutes: 18, maxMinutes: 24 },
+      { ...makeCleanLiveEstimate("transit", 25), minMinutes: 22, maxMinutes: 30 },
+    ]);
+
+    expect(result.recommendedMode).toBe("walk");
+    expect(result.closeCall).toBe(false);
+    expect(result.confidence).toBe("close_call");
+    expect(result.confidence).not.toBe("clear");
+    expect(result.limitations.some((line) => /overlap/i.test(line))).toBe(true);
+  });
+
+  it("Simulated, scheduled, stale, and estimated winners NEVER claim confidence: 'clear' and always explain limitations", () => {
+    const cases: Array<{ label: string; estimate: ModeEstimate; basis: string }> = [
+      {
+        label: "simulated demo fixture",
+        basis: "simulated",
+        estimate: {
+          ...makeCleanLiveEstimate("walk", 12),
+          freshness: {
+            status: "live",
+            source: "demo_fixture",
+            observedAt: NOW,
+            ageSec: 0,
+            degradedReason: "DEMO_MODE",
+          },
+        },
+      },
+      {
+        label: "scheduled transit (SUBWAY_NO_LIVE)",
+        basis: "estimated",
+        estimate: {
+          ...makeCleanLiveEstimate("transit", 12),
+          freshness: {
+            status: "scheduled",
+            source: "google_routes",
+            observedAt: NOW,
+            ageSec: 0,
+            degradedReason: "SUBWAY_NO_LIVE",
+          },
+        },
+      },
+      {
+        label: "stale transit (FEED_FLAP_LKG)",
+        basis: "estimated",
+        estimate: {
+          ...makeCleanLiveEstimate("transit", 12),
+          freshness: {
+            status: "stale",
+            source: "ttc_gtfsrt",
+            observedAt: NOW,
+            ageSec: 180,
+            degradedReason: "FEED_FLAP_LKG",
+          },
+        },
+      },
+      {
+        label: "estimated Haversine walk",
+        basis: "estimated",
+        estimate: {
+          ...makeCleanLiveEstimate("walk", 14),
+          freshness: {
+            status: "estimated",
+            source: "haversine_fallback",
+            observedAt: NOW,
+            ageSec: 0,
+            degradedReason: "UPSTREAM_5XX",
+          },
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      const result = scoreAndRecommend([testCase.estimate]);
+      expect(result.confidence, testCase.label).not.toBe("clear");
+      expect(result.dataBasis, testCase.label).toBe(testCase.basis);
+      expect(result.limitations.length, testCase.label).toBeGreaterThanOrEqual(1);
+      const score = result.scores[0];
+      expect(score?.maxMinutes, testCase.label).toBeGreaterThan(score?.minMinutes ?? 999);
+    }
+  });
+
+  it("Crisp copy discipline: scannable headlines and single-sentence rationales (<= 140 chars)", () => {
+    for (const scenario of GOLDEN_SCENARIOS) {
+      const result = scoreAndRecommend(
+        scenario.estimates,
+        scenario.options,
+        scenario.alertJudgment,
+      );
+      expect(result.headline.length, scenario.id).toBeLessThanOrEqual(42);
+      expect(result.rationale.length, scenario.id).toBeLessThanOrEqual(140);
+      if (result.recommendedMode !== null) {
+        expect(result.rationale.split(/\.\s+/).length, `${scenario.id}: single sentence`).toBe(1);
+      }
+    }
   });
 });
 

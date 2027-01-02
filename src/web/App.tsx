@@ -1,40 +1,34 @@
-import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { comparePreferencesSchema } from "../shared/schemas.ts";
-import type {
-  ApiError,
-  ComparePreferences,
-  CompareResponse,
-  ModeEstimate,
-  PlaceRef,
-} from "../shared/types.ts";
+import type { ApiError, CompareResponse, ModeEstimate, PlaceRef } from "../shared/types.ts";
 import { compareTrip, fetchAutocomplete, resolvePlace } from "./api.ts";
 import { Header } from "./components/Header.tsx";
 import { ModeCard } from "./components/ModeCard.tsx";
 import {
   AttributionFooter,
-  DegradedBanner,
-  DemoModeBanner,
   ErrorPanel,
-  IdlePrompt,
   LoadingSkeleton,
+  StatusNotice,
 } from "./components/StatusStates.tsx";
-import { TripPreferences } from "./components/TripPreferences.tsx";
-import { TripSearch } from "./components/TripSearch.tsx";
+import { type FieldState, TripSearch } from "./components/TripSearch.tsx";
+import { TripSummaryBar } from "./components/TripSummaryBar.tsx";
 import { VerdictCard } from "./components/VerdictCard.tsx";
+import {
+  clearRecentTrips,
+  loadRecentTrips,
+  type RecentTrip,
+  saveRecentTrip,
+} from "./recent-trips.ts";
 import type { QuickScenario } from "./scenarios.ts";
 import { applyTheme, getInitialTheme, nextTheme, type ThemeMode } from "./theme.ts";
 
-interface FieldState {
-  text: string;
-  place: PlaceRef | null;
-}
+const STALE_RESULT_MS = 3 * 60 * 1000;
+const STALE_CHECK_INTERVAL_MS = 30 * 1000;
 
 type AppViewState =
   | { status: "idle" }
   | { status: "loading" }
-  | { status: "result"; response: CompareResponse }
-  | { status: "degraded"; response: CompareResponse }
+  | { status: "result"; response: CompareResponse; receivedAtMs: number }
+  | { status: "degraded"; response: CompareResponse; receivedAtMs: number }
   | { status: "error"; error: ApiError };
 
 function sortEstimatesForDisplay(
@@ -58,15 +52,25 @@ function sortEstimatesForDisplay(
   });
 }
 
+function isSamePlace(a: PlaceRef, b: PlaceRef): boolean {
+  if (a.placeId && b.placeId && a.placeId === b.placeId) {
+    return true;
+  }
+  return (
+    Math.abs(a.coords.lat - b.coords.lat) <= 0.0001 &&
+    Math.abs(a.coords.lng - b.coords.lng) <= 0.0001
+  );
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
   const [origin, setOrigin] = useState<FieldState>({ text: "", place: null });
   const [destination, setDestination] = useState<FieldState>({ text: "", place: null });
-  const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
-  const [preferences, setPreferences] = useState<ComparePreferences>({});
-  const [leaveIn, setLeaveIn] = useState(0);
-  const [feedback, setFeedback] = useState<{ message: string; isError: boolean }>({
-    message: "Enter any two locations in the Greater Toronto Area.",
+  const [recentTrips, setRecentTrips] = useState<RecentTrip[]>(() => loadRecentTrips());
+  const [isEditing, setIsEditing] = useState(true);
+  const [isResultStale, setIsResultStale] = useState(false);
+  const [feedback, setFeedback] = useState<{ message: string | null; isError: boolean }>({
+    message: null,
     isError: false,
   });
   const [invalidField, setInvalidField] = useState<"origin" | "destination" | null>(null);
@@ -75,6 +79,12 @@ export function App() {
   const originInputRef = useRef<HTMLInputElement | null>(null);
   const destinationInputRef = useRef<HTMLInputElement | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+  const lastSettledResponseRef = useRef<{
+    status: "result" | "degraded";
+    response: CompareResponse;
+    receivedAtMs: number;
+  } | null>(null);
 
   useEffect(() => {
     applyTheme(theme, false);
@@ -85,6 +95,45 @@ export function App() {
       activeAbortRef.current?.abort();
     };
   }, []);
+
+  const activeResponse =
+    view.status === "result" || view.status === "degraded" ? view.response : null;
+  const activeReceivedAtMs =
+    view.status === "result" || view.status === "degraded" ? view.receivedAtMs : null;
+
+  // Honest stale-tab guard: marks displayed results >= 3 min old inside the single status notice strip.
+  useEffect(() => {
+    if (!activeResponse || activeReceivedAtMs === null) {
+      setIsResultStale(false);
+      return;
+    }
+
+    function updateStaleState() {
+      const elapsedSinceReceiptMs = Math.max(0, Date.now() - (activeReceivedAtMs ?? Date.now()));
+      setIsResultStale(elapsedSinceReceiptMs >= STALE_RESULT_MS);
+    }
+
+    updateStaleState();
+    const timer = window.setInterval(updateStaleState, STALE_CHECK_INTERVAL_MS);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        updateStaleState();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [activeResponse, activeReceivedAtMs]);
+
+  function cancelInFlightRequest(): number {
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    requestSeqRef.current += 1;
+    return requestSeqRef.current;
+  }
 
   function handleToggleTheme() {
     setTheme((current) => {
@@ -97,7 +146,7 @@ export function App() {
   async function resolveTextIfNeeded(
     field: FieldState,
     signal: AbortSignal,
-  ): Promise<{ ok: true; place: PlaceRef } | { ok: false; message: string }> {
+  ): Promise<{ ok: true; place: PlaceRef } | { ok: false; message: string; aborted?: true }> {
     if (field.place && field.place.label.trim() === field.text.trim()) {
       return { ok: true, place: field.place };
     }
@@ -109,14 +158,16 @@ export function App() {
 
     const auto = await fetchAutocomplete({ query: trimmed }, signal);
     if (!auto.ok) {
-      return { ok: false, message: auto.error.message };
+      return auto.aborted
+        ? { ok: false, aborted: true, message: auto.error.message }
+        : { ok: false, message: auto.error.message };
     }
 
     const first = auto.data.suggestions[0];
     if (!first) {
       return {
         ok: false,
-        message: `No Greater Toronto Area match found for "${trimmed}". Try a station, intersection, or landmark.`,
+        message: `No GTA match found for "${trimmed}". Try a station, intersection, or landmark.`,
       };
     }
 
@@ -133,70 +184,86 @@ export function App() {
 
     const resolved = await resolvePlace({ placeId: first.placeId, label: first.label }, signal);
     if (!resolved.ok) {
-      return { ok: false, message: resolved.error.message };
+      return resolved.aborted
+        ? { ok: false, aborted: true, message: resolved.error.message }
+        : { ok: false, message: resolved.error.message };
     }
 
     return { ok: true, place: resolved.data.place };
   }
 
-  async function executeCompare(originRef: PlaceRef, destinationRef: PlaceRef) {
-    activeAbortRef.current?.abort();
-    const valid = comparePreferencesSchema.safeParse(preferences);
-    if (!valid.success) {
-      const issue = valid.error.issues[0];
+  async function executeCompare(
+    originRef: PlaceRef,
+    destinationRef: PlaceRef,
+    privacy?: { originIsGps?: boolean; destinationIsGps?: boolean },
+  ) {
+    if (isSamePlace(originRef, destinationRef)) {
+      setIsEditing(true);
+      setInvalidField("destination");
       setFeedback({
+        message: "Starting point and destination are the same. Pick a different destination.",
         isError: true,
-        message: `Trip preferences: ${issue?.path.join(".") ?? ""} ${issue?.message ?? "Invalid value"}`,
       });
-      setView({ status: "idle" });
+      destinationInputRef.current?.focus();
       return;
     }
+
+    const seq = cancelInFlightRequest();
     const controller = new AbortController();
     activeAbortRef.current = controller;
 
     setInvalidField(null);
+    setFeedback({ message: null, isError: false });
+    setIsResultStale(false);
+    setIsEditing(false);
     setView({ status: "loading" });
 
     const result = await compareTrip(
       {
         origin: originRef,
         destination: destinationRef,
-        preferences,
-        ...(leaveIn
-          ? { departureTime: new Date(Date.now() + leaveIn * 60_000).toISOString() }
-          : {}),
       },
       controller.signal,
     );
 
-    if (controller.signal.aborted) {
+    if (controller.signal.aborted || seq !== requestSeqRef.current) {
       return;
     }
 
     if (!result.ok) {
+      if (result.aborted) {
+        return;
+      }
       setView({ status: "error", error: result.error });
       return;
     }
 
     const response = result.data;
+    const receivedAtMs = Date.now();
     const isDegraded = response.degradedNotices.length > 0 || response.recommendation.degradedData;
-
-    setView({
-      status: isDegraded ? "degraded" : "result",
+    const nextView = {
+      status: isDegraded ? ("degraded" as const) : ("result" as const),
       response,
-    });
+      receivedAtMs,
+    };
+
+    lastSettledResponseRef.current = nextView;
+    setView(nextView);
+
+    const updatedRecents = saveRecentTrip(response.origin, response.destination, privacy);
+    setRecentTrips(updatedRecents);
   }
 
-  async function handleSubmit() {
+  async function submitWithFields(originField: FieldState, destField: FieldState) {
     setInvalidField(null);
 
-    const originText = origin.text.trim();
-    const destText = destination.text.trim();
+    const originText = originField.text.trim();
+    const destText = destField.text.trim();
 
     if (!originText) {
       setInvalidField("origin");
       setFeedback({
-        message: "Enter a starting address, station, or tap Use current location.",
+        message: "Enter a starting address, station, or tap the location button.",
         isError: true,
       });
       originInputRef.current?.focus();
@@ -216,23 +283,29 @@ export function App() {
     if (originText.toLowerCase() === destText.toLowerCase()) {
       setInvalidField("destination");
       setFeedback({
-        message: "Starting point and destination are the same. Choose a different destination.",
+        message: "Starting point and destination are the same. Pick a different destination.",
         isError: true,
       });
       destinationInputRef.current?.focus();
       return;
     }
 
-    activeAbortRef.current?.abort();
+    const seq = cancelInFlightRequest();
     const controller = new AbortController();
     activeAbortRef.current = controller;
+    setIsResultStale(false);
+    setIsEditing(false);
     setView({ status: "loading" });
 
-    const resolvedOrigin = await resolveTextIfNeeded(origin, controller.signal);
-    if (controller.signal.aborted) {
+    const resolvedOrigin = await resolveTextIfNeeded(originField, controller.signal);
+    if (controller.signal.aborted || seq !== requestSeqRef.current) {
       return;
     }
     if (!resolvedOrigin.ok) {
+      if (resolvedOrigin.aborted) {
+        return;
+      }
+      setIsEditing(true);
       setView({ status: "idle" });
       setInvalidField("origin");
       setFeedback({ message: resolvedOrigin.message, isError: true });
@@ -240,11 +313,15 @@ export function App() {
       return;
     }
 
-    const resolvedDest = await resolveTextIfNeeded(destination, controller.signal);
-    if (controller.signal.aborted) {
+    const resolvedDest = await resolveTextIfNeeded(destField, controller.signal);
+    if (controller.signal.aborted || seq !== requestSeqRef.current) {
       return;
     }
     if (!resolvedDest.ok) {
+      if (resolvedDest.aborted) {
+        return;
+      }
+      setIsEditing(true);
       setView({ status: "idle" });
       setInvalidField("destination");
       setFeedback({ message: resolvedDest.message, isError: true });
@@ -252,49 +329,101 @@ export function App() {
       return;
     }
 
-    setOrigin({ text: resolvedOrigin.place.label, place: resolvedOrigin.place });
-    setDestination({ text: resolvedDest.place.label, place: resolvedDest.place });
-    setFeedback({
-      message: "Enter any two locations in the Greater Toronto Area.",
-      isError: false,
+    setOrigin({
+      text: resolvedOrigin.place.label,
+      place: resolvedOrigin.place,
+      isGps: originField.isGps,
+    });
+    setDestination({
+      text: resolvedDest.place.label,
+      place: resolvedDest.place,
+      isGps: destField.isGps,
     });
 
-    await executeCompare(resolvedOrigin.place, resolvedDest.place);
+    await executeCompare(resolvedOrigin.place, resolvedDest.place, {
+      originIsGps: originField.isGps,
+      destinationIsGps: destField.isGps,
+    });
+  }
+
+  function handleDestinationSelect(place: PlaceRef) {
+    const nextDest: FieldState = { text: place.label, place, isGps: false };
+    setDestination(nextDest);
+    setInvalidField(null);
+
+    // Uber-style 1-tap auto-submit when a valid origin is already present.
+    if (origin.place) {
+      void executeCompare(origin.place, place, {
+        originIsGps: origin.isGps,
+        destinationIsGps: false,
+      });
+    } else if (origin.text.trim().length >= 2) {
+      void submitWithFields(origin, nextDest);
+    } else {
+      originInputRef.current?.focus();
+    }
   }
 
   function handleSelectScenario(scenario: QuickScenario) {
-    setOrigin({ text: scenario.origin.label, place: scenario.origin });
-    setDestination({ text: scenario.destination.label, place: scenario.destination });
-    setActiveScenarioId(scenario.id);
-    setInvalidField(null);
-    setFeedback({ message: `Loaded example: ${scenario.label}.`, isError: false });
-    void executeCompare(scenario.origin, scenario.destination);
+    setOrigin({ text: scenario.origin.label, place: scenario.origin, isGps: false });
+    setDestination({ text: scenario.destination.label, place: scenario.destination, isGps: false });
+    void executeCompare(scenario.origin, scenario.destination, {
+      originIsGps: false,
+      destinationIsGps: false,
+    });
+  }
+
+  function handleSelectRecentTrip(trip: RecentTrip) {
+    setOrigin({ text: trip.origin.label, place: trip.origin, isGps: false });
+    setDestination({ text: trip.destination.label, place: trip.destination, isGps: false });
+    void executeCompare(trip.origin, trip.destination, {
+      originIsGps: false,
+      destinationIsGps: false,
+    });
+  }
+
+  function handleClearRecentTrips() {
+    clearRecentTrips();
+    setRecentTrips([]);
   }
 
   function handleSwap() {
     setOrigin(destination);
     setDestination(origin);
-    setActiveScenarioId(null);
     setInvalidField(null);
-    setFeedback({ message: "Swapped starting point and destination.", isError: false });
+    setFeedback({ message: null, isError: false });
+  }
+
+  function handleOpenEdit() {
+    cancelInFlightRequest();
+    if (view.status === "loading") {
+      setView(lastSettledResponseRef.current ?? { status: "idle" });
+    }
+    setIsEditing(true);
+    window.setTimeout(() => {
+      destinationInputRef.current?.focus();
+    }, 0);
   }
 
   function handleCancelLoading() {
-    activeAbortRef.current?.abort();
-    setView({ status: "idle" });
-    destinationInputRef.current?.focus();
+    cancelInFlightRequest();
+    setIsEditing(true);
+    setView(lastSettledResponseRef.current ?? { status: "idle" });
+    window.setTimeout(() => {
+      destinationInputRef.current?.focus();
+    }, 0);
   }
 
   function handleRefresh() {
     if (origin.place && destination.place) {
-      void executeCompare(origin.place, destination.place);
+      void executeCompare(origin.place, destination.place, {
+        originIsGps: origin.isGps,
+        destinationIsGps: destination.isGps,
+      });
     } else {
-      void handleSubmit();
+      void submitWithFields(origin, destination);
     }
   }
-
-  const activeResponse =
-    view.status === "result" || view.status === "degraded" ? view.response : null;
 
   const sortedEstimates = activeResponse
     ? sortEstimatesForDisplay(
@@ -303,178 +432,141 @@ export function App() {
       )
     : [];
 
+  const showSearchForm = view.status === "idle" || isEditing;
+
   return (
     <div className="flex min-h-[100dvh] flex-col">
       <a
-        href="#planner-heading"
+        href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-2 focus:z-50 focus:inline-flex focus:min-h-[44px] focus:items-center focus:rounded-lg focus:px-3 focus:py-2 focus:text-sm focus:font-semibold"
         style={{
           backgroundColor: "var(--color-accent)",
           color: "var(--color-accent-ink)",
         }}
       >
-        Skip to trip planner
+        Skip to main content
       </a>
 
       <Header theme={theme} onToggleTheme={handleToggleTheme} />
 
-      <main className="mx-auto flex w-full max-w-[42.5rem] flex-1 flex-col gap-6 px-4 pb-10 pt-6">
-        <TripSearch
-          origin={origin}
-          destination={destination}
-          activeScenarioId={activeScenarioId}
-          isLoading={view.status === "loading"}
-          feedbackMessage={feedback.message}
-          feedbackIsError={feedback.isError}
-          invalidField={invalidField}
-          originInputRef={originInputRef}
-          destinationInputRef={destinationInputRef}
-          onOriginTextChange={(text) => {
-            setOrigin({ text, place: null });
-            setActiveScenarioId(null);
-            setInvalidField(null);
-          }}
-          onDestinationTextChange={(text) => {
-            setDestination({ text, place: null });
-            setActiveScenarioId(null);
-            setInvalidField(null);
-          }}
-          onOriginSelect={(place) => {
-            setOrigin({ text: place.label, place });
-            setActiveScenarioId(null);
-            setInvalidField(null);
-          }}
-          onDestinationSelect={(place) => {
-            setDestination({ text: place.label, place });
-            setActiveScenarioId(null);
-            setInvalidField(null);
-          }}
-          onSwap={handleSwap}
-          onSubmit={() => void handleSubmit()}
-          onSelectScenario={handleSelectScenario}
-          onLocationResolved={(place) => {
-            setOrigin({ text: place.label, place });
-            setActiveScenarioId(null);
-            setInvalidField(null);
-            setFeedback({
-              message: "Starting point set to your current GTA location.",
-              isError: false,
-            });
-          }}
-          onLocationFeedback={(message, isError) => {
-            setInvalidField(isError ? "origin" : null);
-            setFeedback({ message, isError });
-          }}
-        >
-          <TripPreferences
-            value={preferences}
-            onChange={(next) => {
-              activeAbortRef.current?.abort();
-              setPreferences(next);
-              setView({ status: "idle" });
+      <main
+        id="main-content"
+        className="mx-auto flex w-full max-w-[38rem] flex-1 flex-col gap-3.5 px-4 pb-8 pt-4"
+      >
+        {showSearchForm ? (
+          <TripSearch
+            origin={origin}
+            destination={destination}
+            recentTrips={recentTrips}
+            isLoading={view.status === "loading"}
+            showQuickScenarios={view.status === "idle"}
+            showCancelEdit={view.status !== "idle"}
+            feedbackMessage={feedback.message}
+            feedbackIsError={feedback.isError}
+            invalidField={invalidField}
+            originInputRef={originInputRef}
+            destinationInputRef={destinationInputRef}
+            onOriginTextChange={(text) => {
+              setOrigin({ text, place: null, isGps: false });
+              setInvalidField(null);
             }}
-            leaveIn={leaveIn}
-            onLeaveIn={(next) => {
-              activeAbortRef.current?.abort();
-              setLeaveIn(next);
-              setView({ status: "idle" });
+            onDestinationTextChange={(text) => {
+              setDestination({ text, place: null, isGps: false });
+              setInvalidField(null);
+            }}
+            onOriginSelect={(place) => {
+              setOrigin({ text: place.label, place, isGps: false });
+              setInvalidField(null);
+              if (!destination.text.trim()) {
+                destinationInputRef.current?.focus();
+              }
+            }}
+            onDestinationSelect={handleDestinationSelect}
+            onSwap={handleSwap}
+            onSubmit={() => void submitWithFields(origin, destination)}
+            onCancelEdit={() => setIsEditing(false)}
+            onSelectScenario={handleSelectScenario}
+            onSelectRecentTrip={handleSelectRecentTrip}
+            onClearRecentTrips={handleClearRecentTrips}
+            onLocationResolved={(place) => {
+              setOrigin({ text: place.label, place, isGps: true });
+              setInvalidField(null);
+              setFeedback({
+                message: "Starting point set to current location.",
+                isError: false,
+              });
+            }}
+            onLocationFeedback={(message, isError) => {
+              setInvalidField(isError ? "origin" : null);
+              setFeedback({ message, isError });
             }}
           />
-        </TripSearch>
-
-        <section
-          aria-live="polite"
-          aria-busy={view.status === "loading"}
-          data-state={view.status}
-          className="flex flex-col gap-4 border-t pt-6"
-          style={{ borderColor: "var(--color-rule)" }}
-        >
-          {view.status === "idle" ? <IdlePrompt /> : null}
-
-          {view.status === "loading" ? <LoadingSkeleton onCancel={handleCancelLoading} /> : null}
-
-          {view.status === "error" ? (
-            <ErrorPanel
-              error={view.error}
-              onRetry={handleRefresh}
-              onEditTrip={() => destinationInputRef.current?.focus()}
+        ) : (
+          <>
+            <h1 className="sr-only">Trip comparison results</h1>
+            <TripSummaryBar
+              originLabel={activeResponse?.origin.label ?? origin.text}
+              destinationLabel={activeResponse?.destination.label ?? destination.text}
+              isLoading={view.status === "loading"}
+              onEdit={handleOpenEdit}
+              onRefresh={handleRefresh}
             />
-          ) : null}
+          </>
+        )}
 
-          {activeResponse ? (
-            <>
-              {activeResponse.demoMode ? <DemoModeBanner /> : null}
+        {view.status !== "idle" ? (
+          <section
+            aria-live="polite"
+            aria-busy={view.status === "loading"}
+            data-state={view.status}
+            className="flex flex-col gap-3"
+          >
+            {view.status === "loading" ? <LoadingSkeleton onCancel={handleCancelLoading} /> : null}
 
-              {activeResponse.degradedNotices.length > 0 ? (
-                <DegradedBanner
-                  notices={activeResponse.degradedNotices}
-                  onRefresh={handleRefresh}
-                  isLoading={false}
+            {view.status === "error" ? (
+              <ErrorPanel error={view.error} onRetry={handleRefresh} onEditTrip={handleOpenEdit} />
+            ) : null}
+
+            {activeResponse ? (
+              <>
+                <StatusNotice
+                  demoMode={activeResponse.demoMode}
+                  degradedNotices={activeResponse.degradedNotices}
+                  isStale={isResultStale}
+                  liveTtcStatus={activeResponse.liveTtcStatus}
                 />
-              ) : null}
 
-              <VerdictCard
-                recommendation={activeResponse.recommendation}
-                generatedAt={activeResponse.departureTime}
-                demoMode={activeResponse.demoMode}
-              />
+                <VerdictCard
+                  recommendation={activeResponse.recommendation}
+                  generatedAt={activeResponse.departureTime}
+                  demoMode={activeResponse.demoMode}
+                />
 
-              <div className="flex flex-col gap-1">
-                <h3 className="m-0 text-base font-bold" style={{ color: "var(--color-ink)" }}>
-                  All options for this trip
-                </h3>
-                <p className="m-0 text-sm" style={{ color: "var(--color-muted)" }}>
-                  {activeResponse.origin.label} to {activeResponse.destination.label}
-                </p>
-              </div>
-
-              <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                {sortedEstimates.map((estimate) => {
-                  const score = activeResponse.recommendation.scores.find(
-                    (item) => item.mode === estimate.mode,
-                  );
-                  return (
-                    <ModeCard
-                      key={estimate.mode}
-                      estimate={estimate}
-                      score={score}
-                      recommended={activeResponse.recommendation.recommendedMode === estimate.mode}
-                      generatedAt={activeResponse.generatedAt}
-                    />
-                  );
-                })}
-              </ul>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleRefresh}
-                  className="wow-btn-secondary inline-flex min-h-[44px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium"
-                >
-                  <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Refresh times</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    destinationInputRef.current?.focus();
-                    destinationInputRef.current?.select();
-                  }}
-                  className="wow-btn-quiet inline-flex min-h-[44px] cursor-pointer items-center whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium"
-                >
-                  Edit trip
-                </button>
-              </div>
-            </>
-          ) : null}
-        </section>
+                <ul aria-label="Travel options" className="m-0 flex list-none flex-col gap-2.5 p-0">
+                  {sortedEstimates.map((estimate) => {
+                    const score = activeResponse.recommendation.scores.find(
+                      (item) => item.mode === estimate.mode,
+                    );
+                    return (
+                      <ModeCard
+                        key={estimate.mode}
+                        estimate={estimate}
+                        score={score}
+                        recommended={
+                          activeResponse.recommendation.recommendedMode === estimate.mode
+                        }
+                        generatedAt={activeResponse.departureTime}
+                      />
+                    );
+                  })}
+                </ul>
+              </>
+            ) : null}
+          </section>
+        ) : null}
       </main>
 
-      <AttributionFooter
-        attributions={activeResponse?.attributions ?? []}
-        demoMode={activeResponse?.demoMode ?? false}
-      />
+      <AttributionFooter attributions={activeResponse?.attributions ?? []} />
     </div>
   );
 }

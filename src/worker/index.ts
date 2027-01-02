@@ -16,6 +16,7 @@ import { isDemoMode, redactSensitiveText, type WorkerEnv } from "./env.ts";
 import { resolveDemoPlace, searchDemoPlaces } from "./providers/demo-fixtures.ts";
 import { fetchGoogleAutocomplete, fetchGooglePlaceDetails } from "./providers/google-maps.ts";
 import { executeCompare } from "./services/compare.ts";
+import { executeTransitStatus, executeTtcStatus } from "./services/ttc-status.ts";
 
 export type { WorkerEnv } from "./env.ts";
 
@@ -56,11 +57,30 @@ function resolveClientKey(c: Context<{ Bindings: WorkerEnv }>): string {
   return "local-client";
 }
 
-function applySecurityHeaders(c: Context<{ Bindings: WorkerEnv }>): void {
+const HTML_CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "font-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+].join("; ");
+
+const PERMISSIONS_POLICY = "geolocation=(self), camera=(), microphone=()";
+
+function applySecurityHeaders(c: Context<{ Bindings: WorkerEnv }>, isApi = true): void {
   c.header("X-Content-Type-Options", "nosniff");
   c.header("Referrer-Policy", "strict-origin-when-cross-origin");
   c.header("X-Frame-Options", "DENY");
-  c.header("Cache-Control", "no-store");
+  c.header("Permissions-Policy", PERMISSIONS_POLICY);
+  if (isApi) {
+    c.header("Cache-Control", "no-store");
+  }
 }
 
 function emitStructuredLog(entry: {
@@ -142,6 +162,78 @@ app.get("/api/health", (c) => {
     environment: c.env.ENVIRONMENT ?? "development",
     timestamp: new Date().toISOString(),
   });
+});
+
+app.get("/api/ttc/status", async (c) => {
+  const startedAt = Date.now();
+  const requestId = crypto.randomUUID();
+  const demoMode = isDemoMode(c.env);
+
+  const outcome = await executeTtcStatus(requestId);
+  if (!outcome.ok) {
+    if (outcome.error.retryAfterSec) {
+      c.header("Retry-After", String(outcome.error.retryAfterSec));
+    }
+    emitStructuredLog({
+      requestId,
+      route: "/api/ttc/status",
+      status: outcome.status,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 1,
+      errorCode: outcome.error.code,
+    });
+    return c.json(outcome.error, outcome.status);
+  }
+
+  emitStructuredLog({
+    requestId,
+    route: "/api/ttc/status",
+    status: 200,
+    durationMs: Date.now() - startedAt,
+    demoMode,
+    degradedCount: outcome.response.liveTtcStatus.freshness.status === "live" ? 0 : 1,
+  });
+  return c.json(outcome.response, 200);
+});
+
+app.get("/api/transit/status", async (c) => {
+  const startedAt = Date.now();
+  const requestId = crypto.randomUUID();
+  const demoMode = isDemoMode(c.env);
+
+  const outcome = await executeTransitStatus(requestId);
+  if (!outcome.ok) {
+    if (outcome.error.retryAfterSec) {
+      c.header("Retry-After", String(outcome.error.retryAfterSec));
+    }
+    emitStructuredLog({
+      requestId,
+      route: "/api/transit/status",
+      status: outcome.status,
+      durationMs: Date.now() - startedAt,
+      demoMode,
+      degradedCount: 1,
+      errorCode: outcome.error.code,
+    });
+    return c.json(outcome.error, outcome.status);
+  }
+
+  const degradedFeeds = [
+    outcome.response.agencies.ttc.alertsFreshness.status !== "live",
+    outcome.response.agencies.ttc.subway.freshness.status !== "live",
+    outcome.response.agencies.yrtViva.freshness.status !== "live",
+  ].filter(Boolean).length;
+
+  emitStructuredLog({
+    requestId,
+    route: "/api/transit/status",
+    status: 200,
+    durationMs: Date.now() - startedAt,
+    demoMode,
+    degradedCount: degradedFeeds,
+  });
+  return c.json(outcome.response, 200);
 });
 
 app.post("/api/places/autocomplete", async (c) => {
@@ -467,10 +559,25 @@ app.onError((error, c) => {
   return c.json(apiError, 500);
 });
 
-app.all("*", (c) => {
+app.all("*", async (c) => {
   if (c.env.ASSETS) {
-    return c.env.ASSETS.fetch(c.req.raw);
+    const assetResponse = await c.env.ASSETS.fetch(c.req.raw);
+    const headers = new Headers(assetResponse.headers);
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    headers.set("X-Frame-Options", "DENY");
+    headers.set("Permissions-Policy", PERMISSIONS_POLICY);
+    const contentType = headers.get("content-type")?.toLowerCase() ?? "";
+    if (contentType.includes("text/html")) {
+      headers.set("Content-Security-Policy", HTML_CSP_POLICY);
+    }
+    return new Response(assetResponse.body, {
+      status: assetResponse.status,
+      statusText: assetResponse.statusText,
+      headers,
+    });
   }
+  applySecurityHeaders(c, false);
   return c.text("Not Found", 404);
 });
 
