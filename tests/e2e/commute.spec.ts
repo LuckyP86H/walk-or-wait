@@ -16,6 +16,12 @@ interface BrowserElementLike {
   click(): void;
 }
 
+interface BrowserStorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+}
+
 interface BrowserDocumentLike {
   documentElement: {
     scrollWidth: number;
@@ -30,6 +36,7 @@ interface BrowserWindowLike {
   scrollTo: (x: number, y: number) => void;
   requestAnimationFrame: (cb: () => void) => number;
   document: BrowserDocumentLike;
+  localStorage: BrowserStorageLike;
   navigator: Record<string, unknown>;
   PerformanceObserver?: new (
     callback: (list: {
@@ -46,15 +53,19 @@ async function settleAnimations(page: Page): Promise<void> {
     const anims = win.document.getAnimations ? win.document.getAnimations() : [];
     const finite = anims.filter((anim) => {
       const timing = anim.effect?.getTiming?.();
-      return timing !== undefined && timing.iterations !== Number.POSITIVE_INFINITY;
+      return (
+        timing !== undefined &&
+        typeof timing.iterations === "number" &&
+        Number.isFinite(timing.iterations)
+      );
     });
     if (finite.length > 0) {
       await Promise.race([
         Promise.all(finite.map((anim) => anim.finished.catch(() => {}))),
-        new Promise((resolve) => setTimeout(resolve, 1000)),
+        new Promise((resolve) => setTimeout(resolve, 300)),
       ]);
     }
-    await new Promise((resolve) => setTimeout(resolve, 160));
+    await new Promise((resolve) => setTimeout(resolve, 220));
   });
 }
 
@@ -88,8 +99,8 @@ async function expectZeroSeriousAxeViolations(page: Page, label: string): Promis
   ).toEqual([]);
 }
 
-test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilience", () => {
-  test("completes quick GTA scenarios, expands trip details, and passes WCAG AA in Light & Dark themes", async ({
+test.describe("Walk-or-Wait Simplified UI E2E Flows, Trustworthiness, Accessibility & Resilience", () => {
+  test("collapses into trip summary bar, persists recent trips, clears back to examples, serves PWA assets, and passes WCAG AA in Light & Dark", async ({
     page,
   }, testInfo) => {
     const consoleErrors: string[] = [];
@@ -101,6 +112,23 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
     });
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
+    // Verify zero-JS PWA assets return HTTP 200 with valid content
+    const manifestRes = await page.request.get("/manifest.webmanifest");
+    expect(manifestRes.status()).toBe(200);
+    const manifestJson = (await manifestRes.json()) as {
+      name?: string;
+      display?: string;
+      icons?: Array<{ src?: string }>;
+    };
+    expect(manifestJson.name).toBe("Walk-or-Wait");
+    expect(manifestJson.display).toBe("standalone");
+    expect(manifestJson.icons?.some((icon) => icon.src === "/icon.svg")).toBe(true);
+
+    const iconRes = await page.request.get("/icon.svg");
+    expect(iconRes.status()).toBe(200);
+    expect(iconRes.headers()["content-type"] ?? "").toContain("svg");
+    expect(await iconRes.text()).toContain("<svg");
+
     await page.goto("/");
     await expect(page.getByRole("heading", { level: 1 })).toContainText(/where are you headed/i);
 
@@ -109,21 +137,59 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
     expect(bodyText).not.toMatch(/eye[- ]?protect|sepia|amber mode/i);
     await expectZeroHorizontalOverflow(page);
 
-    // 1. Short TTC scenario
+    // Idle state shows exactly 3 concise GTA quick scenarios (removed VIVA / degraded presets)
+    await expect(page.getByTestId("quick-scenario-ttc-short")).toBeVisible();
+    await expect(page.getByTestId("quick-scenario-ttc-bunched")).toBeVisible();
+    await expect(page.getByTestId("quick-scenario-go-suburban")).toBeVisible();
+    await expect(page.getByTestId("quick-scenario-viva-corridor")).toHaveCount(0);
+    await expect(page.getByTestId("quick-scenario-ttc-degraded")).toHaveCount(0);
+
+    // 1. Short TTC scenario collapses search form into trip-summary-bar
     await page.getByTestId("quick-scenario-ttc-short").click();
-    await expect(page.getByTestId("verdict-card")).toBeVisible();
+    const summaryBar = page.getByTestId("trip-summary-bar");
+    await expect(summaryBar).toBeVisible();
+    await expect(summaryBar).toContainText(/Union/i);
+    await expect(summaryBar).toContainText(/Eaton Centre/i);
+    await expect(page.getByTestId("origin-input")).toHaveCount(0);
+    await expect(page.getByTestId("quick-scenario-ttc-short")).toHaveCount(0);
+
+    // At most ONE calm status-notice strip (never stacked banners)
+    await expect(page.getByTestId("status-notice")).toHaveCount(1);
     await expect(page.getByTestId("demo-mode-banner")).toBeVisible();
     await expect(page.getByTestId("demo-mode-banner")).toContainText(
-      "Do not use them to plan a real trip",
+      /do not use for real trip planning|not for real trips/i,
     );
+
+    // Calibrated verdict card displays duration/range and never claims live "Recommended" in demo mode
+    const verdictCard = page.getByTestId("verdict-card");
+    await expect(verdictCard).toBeVisible();
+    await expect(verdictCard).toContainText(/\d+(?:–\d+)?\s*min/i);
+    await expect(verdictCard).toContainText(/Sample estimate|Close call/i);
+    await expect(verdictCard).toContainText(/Simulated/i);
+    await expect(verdictCard).not.toContainText("Recommended");
+
     await expect(page.getByTestId("mode-card-walk")).toBeVisible();
     await expect(page.getByTestId("mode-card-transit")).toBeVisible();
     await expect(page.getByTestId("mode-card-drive")).toBeVisible();
 
-    // Expand native <details> trip breakdown
-    const firstDetails = page.getByTestId("mode-card-transit").locator("details");
-    await firstDetails.locator("summary").click();
-    await expect(firstDetails).toHaveAttribute("open", "");
+    // Expand native <details> trip breakdown ("Details") -> reveals legs & Open in Maps link
+    const transitDetails = page.getByTestId("mode-card-transit").locator("details");
+    await transitDetails.locator("summary").click();
+    await expect(transitDetails).toHaveAttribute("open", "");
+    await expect(transitDetails.getByRole("link", { name: /open in maps/i })).toBeVisible();
+
+    // Refresh button re-runs the comparison cleanly
+    await page.getByTestId("refresh-trip-btn").click();
+    await expect(verdictCard).toBeVisible();
+    await expect(summaryBar).toBeVisible();
+
+    // Edit button expands inputs with preserved trip values, and Done collapses back
+    await page.getByTestId("edit-trip-btn").click();
+    await expect(page.getByTestId("origin-input")).toHaveValue(/Union Station/i);
+    await expect(page.getByTestId("destination-input")).toHaveValue(/Eaton Centre/i);
+    await page.getByRole("button", { name: /^done$/i }).click();
+    await expect(summaryBar).toBeVisible();
+    await expect(page.getByTestId("origin-input")).toHaveCount(0);
 
     // Verify Light theme WCAG AA & overflow
     await expectZeroHorizontalOverflow(page);
@@ -138,33 +204,50 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
     await expectZeroHorizontalOverflow(page);
     await expectZeroSeriousAxeViolations(page, `${testInfo.project.name} result ${toggledTheme}`);
 
+    // Reload: theme AND recent trip persist in reused 3-chip slot
     await page.reload();
     const persistedTheme = await getThemeAttr(page);
     expect(persistedTheme).toBe(toggledTheme);
 
-    // 2. Bunched streetcar -> Walk wins
+    const recentTrip0 = page.getByTestId("recent-trip-0");
+    await expect(recentTrip0).toBeVisible();
+    await expect(recentTrip0).toContainText(/Union.*Eaton Centre/i);
+    await expect(page.getByTestId("quick-scenario-ttc-short")).toHaveCount(0);
+
+    // Clicking saved recent trip runs comparison in 1 tap
+    await recentTrip0.click();
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/Union/i);
+    await expect(page.getByTestId("verdict-card")).toBeVisible();
+
+    // Reload and clear recent trips -> restores the 3 quiet example buttons
+    await page.reload();
+    await page.getByTestId("clear-recent-trips").click();
+    await expect(page.getByTestId("recent-trip-0")).toHaveCount(0);
+    await expect(page.getByTestId("quick-scenario-ttc-bunched")).toBeVisible();
+
+    // 2. Bunched streetcar -> Walk wins (single status notice)
     await page.getByTestId("quick-scenario-ttc-bunched").click();
     await expect(page.getByTestId("verdict-card")).toContainText(/walk/i);
+    await expect(page.getByTestId("status-notice")).toHaveCount(1);
 
     // 3. GO Transit vs Drive
+    await page.reload();
+    await page.getByTestId("clear-recent-trips").click();
     await page.getByTestId("quick-scenario-go-suburban").click();
     await expect(page.getByTestId("verdict-card")).toContainText(/transit/i);
-
-    // 4. VIVA corridor
-    await page.getByTestId("quick-scenario-viva-corridor").click();
-    await expect(page.getByTestId("verdict-card")).toBeVisible();
+    await expect(page.getByTestId("status-notice")).toHaveCount(1);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 
-  test("supports keyboard-only combobox search, swap, and inline form validation", async ({
+  test("supports keyboard combobox 1-tap auto-submit on destination pick, swap, and inline form validation", async ({
     page,
   }, testInfo) => {
     await page.goto("/");
 
-    // First Tab reaches skip-to-planner link on Chromium (macOS WebKit skips <a> on plain Tab by OS default)
-    const skipLink = page.getByRole("link", { name: /skip to trip planner/i });
+    // First Tab reaches skip-to-main-content link on Chromium (macOS WebKit skips <a> on plain Tab by OS default)
+    const skipLink = page.getByRole("link", { name: /skip to main content/i });
     if (testInfo.project.name === "mobile-webkit") {
       await skipLink.focus();
       await expect(skipLink).toBeFocused();
@@ -186,25 +269,26 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
     await originInput.press("Enter");
     await expect(originInput).toHaveValue(/Union Station/i);
 
-    // Keyboard combobox selection for Destination ("Eaton")
+    // Keyboard combobox selection for Destination ("Eaton") triggers 1-tap auto-submit automatically!
     const destInput = page.getByTestId("destination-input");
     await destInput.fill("Eaton");
     await expect(page.getByRole("listbox", { name: /to suggestions/i })).toBeVisible();
     await destInput.press("ArrowDown");
     await destInput.press("Enter");
-    await expect(destInput).toHaveValue(/Eaton Centre/i);
 
-    // Swap Origin & Destination
+    await expect(page.getByTestId("trip-summary-bar")).toBeVisible();
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/Union/i);
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/Eaton Centre/i);
+    await expect(page.getByTestId("verdict-card")).toBeVisible();
+
+    // Expand edit form and swap: with both places set, swap auto-submits
+    await page.getByTestId("edit-trip-btn").click();
     await page.getByTestId("swap-btn").click();
-    await expect(originInput).toHaveValue(/Eaton Centre/i);
-    await expect(destInput).toHaveValue(/Union Station/i);
-
-    // Submit full keyboard-selected trip
-    await page.getByTestId("compare-submit").click();
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/Eaton Centre.*Union/i);
     await expect(page.getByTestId("verdict-card")).toBeVisible();
   });
 
-  test("handles geolocation granted and geolocation denied manual fallback cleanly (FR-01)", async ({
+  test("handles geolocation granted without persisting GPS to recent trips, plus denied manual fallback (FR-01)", async ({
     page,
     context,
   }, testInfo) => {
@@ -213,13 +297,33 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
       "WebKit headless geolocation permission mocking differs from Chromium; verified in Chromium projects.",
     );
 
-    // 1. Geolocation granted inside GTA (Union Station)
+    // 1. Geolocation granted inside GTA (Union Station) -> auto-submits when destination is picked
     await context.grantPermissions(["geolocation"]);
     await context.setGeolocation({ latitude: 43.6453, longitude: -79.3806 });
 
     await page.goto("/");
     await page.getByTestId("use-location-btn").click();
     await expect(page.getByTestId("origin-input")).toHaveValue("Current location");
+
+    const destInput = page.getByTestId("destination-input");
+    await destInput.fill("Eaton");
+    await expect(page.getByRole("listbox", { name: /to suggestions/i })).toBeVisible();
+    await destInput.press("ArrowDown");
+    await destInput.press("Enter");
+    await expect(page.getByTestId("verdict-card")).toBeVisible();
+
+    // Privacy check: GPS "Current location" trip must NEVER be persisted in localStorage
+    const storedRecent = await page.evaluate(() => {
+      const win = globalThis as unknown as BrowserWindowLike;
+      return win.localStorage.getItem("walk-or-wait-recent-trips");
+    });
+    expect(storedRecent ?? "").not.toContain("Current location");
+    expect(storedRecent ?? "").not.toContain("43.6453");
+
+    // Reload confirms no GPS recent-trip chip was saved
+    await page.reload();
+    await expect(page.getByTestId("recent-trip-0")).toHaveCount(0);
+    await expect(page.getByTestId("quick-scenario-ttc-short")).toBeVisible();
 
     // 2. Geolocation denied -> clear inline alert + seamless manual typing fallback
     await page.addInitScript(() => {
@@ -243,25 +347,53 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
     await page.reload();
     await page.getByTestId("use-location-btn").click();
     await expect(page.locator("#trip-form-feedback")).toHaveAttribute("role", "alert");
-    await expect(page.locator("#trip-form-feedback")).toContainText(/permission was denied/i);
+    await expect(page.locator("#trip-form-feedback")).toContainText(/location permission denied/i);
 
     // User immediately types manually and succeeds
     await page.getByTestId("origin-input").fill("Union Station");
     await page.getByTestId("destination-input").fill("CF Toronto Eaton Centre");
     await page.getByTestId("compare-submit").click();
+    await expect(page.getByTestId("trip-summary-bar")).toBeVisible();
     await expect(page.getByTestId("verdict-card")).toBeVisible();
   });
 
-  test("renders degraded TTC feed banner, 503 error recovery preserving inputs, and Google attribution footer", async ({
+  test("renders single combined notice on St. George -> Bloor-Yonge degraded flow, recovers from 503 preserving inputs, and shows Google attribution", async ({
     page,
   }, testInfo) => {
     await page.goto("/");
 
-    // 1. Degraded TTC Line 2 scenario
-    await page.getByTestId("quick-scenario-ttc-degraded").click();
-    await expect(page.getByTestId("degraded-banner")).toBeVisible();
-    await expect(page.getByTestId("verdict-card")).toBeVisible();
-    await expectZeroSeriousAxeViolations(page, `${testInfo.project.name} degraded`);
+    // 1. Search St. George -> Bloor-Yonge (auto-submits on destination selection) to trigger degraded TTC Line 2 flow
+    const originInput = page.getByTestId("origin-input");
+    await originInput.fill("St. George");
+    await expect(page.getByRole("listbox", { name: /from suggestions/i })).toBeVisible();
+    await originInput.press("ArrowDown");
+    await originInput.press("Enter");
+
+    const destInput = page.getByTestId("destination-input");
+    await destInput.fill("Bloor-Yonge");
+    await expect(page.getByRole("listbox", { name: /to suggestions/i })).toBeVisible();
+    await destInput.press("ArrowDown");
+    await destInput.press("Enter");
+
+    // Must render AT MOST ONE status-notice combining demo + degraded disclosure (never two stacked banners)
+    const statusNotices = page.getByTestId("status-notice");
+    await expect(statusNotices).toHaveCount(1);
+    await expect(statusNotices.getByTestId("demo-mode-banner")).toBeVisible();
+    await expect(statusNotices.getByTestId("degraded-banner")).toBeVisible();
+
+    const verdictCard = page.getByTestId("verdict-card");
+    await expect(verdictCard).toBeVisible();
+    await expect(verdictCard).toContainText(/\d+(?:–\d+)?\s*min/i);
+    await expect(verdictCard).toContainText(
+      /delayed|stale|scheduled|estimated|limited|close call/i,
+    );
+
+    await expectZeroSeriousAxeViolations(page, `${testInfo.project.name} degraded light`);
+
+    // Also verify degraded warning surface contrast in Dark theme
+    await page.getByTestId("theme-toggle").click();
+    await expectZeroSeriousAxeViolations(page, `${testInfo.project.name} degraded dark`);
+    await page.getByTestId("theme-toggle").click();
 
     // 2. Intercept POST /api/compare with brief delay -> verify fixed-height loading-skeleton, then HTTP 503 blackout -> verify preserved inputs + Retry recovery
     let failOnce = true;
@@ -284,18 +416,25 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
       await route.continue();
     });
 
-    await page.getByTestId("quick-scenario-ttc-short").click();
+    await page.getByTestId("refresh-trip-btn").click();
     await expect(page.getByTestId("loading-skeleton")).toBeVisible();
-    await expect(page.getByTestId("error-panel")).toBeVisible();
-    await expect(page.getByTestId("error-panel")).toHaveAttribute("role", "alert");
-    await expect(page.getByTestId("origin-input")).toHaveValue(/Union Station/i);
-    await expect(page.getByTestId("destination-input")).toHaveValue(/Eaton Centre/i);
-    await expectZeroSeriousAxeViolations(page, `${testInfo.project.name} error`);
-
-    // Retry recovers cleanly
-    await page.getByTestId("retry-btn").click();
+    // Refresh failure keeps the previous result on screen with a notice
     await expect(page.getByTestId("verdict-card")).toBeVisible();
     await expect(page.getByTestId("error-panel")).toHaveCount(0);
+    await expect(page.getByTestId("status-notice")).toContainText(/Refresh failed/i);
+
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/St\. George/i);
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/Bloor-Yonge/i);
+    await page.getByTestId("edit-trip-btn").click();
+    await expect(page.getByTestId("origin-input")).toHaveValue(/St\. George/i);
+    await expect(page.getByTestId("destination-input")).toHaveValue(/Bloor-Yonge/i);
+    await page.getByRole("button", { name: /^done$/i }).click();
+    await expectZeroSeriousAxeViolations(page, `${testInfo.project.name} refresh-failed`);
+
+    // Refresh recovers cleanly and clears the notice
+    await page.getByTestId("refresh-trip-btn").click();
+    await expect(page.getByTestId("verdict-card")).toBeVisible();
+    await expect(page.getByTestId("status-notice")).not.toContainText(/Refresh failed/i);
 
     // 3. Live Google attribution compliance (FR-09) via intercepted live-shape payload
     await page.unroute("**/api/compare");
@@ -303,6 +442,7 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
       const response = await route.fetch();
       const json = (await response.json()) as Record<string, unknown>;
       json.demoMode = false;
+      json.degradedNotices = [];
       json.attributions = [
         {
           provider: "Google Maps",
@@ -318,7 +458,8 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
       });
     });
 
-    await page.getByTestId("quick-scenario-ttc-short").click();
+    await page.getByTestId("refresh-trip-btn").click();
+    await expect(page.getByTestId("status-notice")).toHaveCount(0);
     await expect(page.getByTestId("demo-mode-banner")).toHaveCount(0);
     const footer = page.getByTestId("attribution-footer");
     await expect(footer).toContainText("Google Maps");
@@ -330,6 +471,81 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
       "href",
       "https://policies.google.com/privacy",
     );
+  });
+
+  test("shows stale-tab notice inside single status strip after 3+ minutes and clears immediately on refresh", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await page.goto("/");
+
+    await page.getByTestId("quick-scenario-ttc-short").click();
+    await expect(page.getByTestId("verdict-card")).toBeVisible();
+    await expect(page.getByTestId("status-notice")).toHaveCount(1);
+    await expect(page.getByTestId("stale-result-notice")).toHaveCount(0);
+
+    // Advance virtual clock beyond 3-minute staleness threshold + check interval
+    await page.clock.fastForward("03:35");
+    await expect(page.getByTestId("status-notice")).toHaveCount(1);
+    await expect(page.getByTestId("stale-result-notice")).toBeVisible();
+    await expect(page.getByTestId("stale-result-notice")).toContainText(/over 3 min old/i);
+
+    // Refresh clears stale warning immediately while keeping single notice strip
+    await page.getByTestId("refresh-trip-btn").click();
+    await expect(page.getByTestId("verdict-card")).toBeVisible();
+    await expect(page.getByTestId("stale-result-notice")).toHaveCount(0);
+    await expect(page.getByTestId("status-notice")).toHaveCount(1);
+  });
+
+  test("cancels stale in-flight compare request so an older slow response never overwrites a newer trip", async ({
+    page,
+  }) => {
+    let releaseSlowFirstRequest: () => void = () => {};
+    const slowFirstGate = new Promise<void>((resolve) => {
+      releaseSlowFirstRequest = resolve;
+    });
+    let compareRequestCount = 0;
+
+    await page.route("**/api/compare", async (route) => {
+      compareRequestCount += 1;
+      const response = await route.fetch();
+      const body = await response.text();
+      if (compareRequestCount === 1) {
+        await slowFirstGate;
+      }
+      await route
+        .fulfill({
+          status: response.status(),
+          contentType: "application/json",
+          body,
+        })
+        .catch(() => {
+          // Expected when browser AbortController cancels request 1 in flight.
+        });
+    });
+
+    await page.goto("/");
+
+    // Start slow Request 1 (Union -> Eaton Centre)
+    await page.getByTestId("quick-scenario-ttc-short").click();
+    await expect(page.getByTestId("loading-skeleton")).toBeVisible();
+
+    // Immediately edit and submit a newer fast Request 2 (King & Spadina -> Yonge-Dundas)
+    await page.getByTestId("edit-trip-btn").click();
+    await page.getByTestId("origin-input").fill("King & Spadina");
+    await page.getByTestId("destination-input").fill("Yonge-Dundas");
+    await page.getByTestId("compare-submit").click();
+
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/King & Spadina/i);
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/Yonge-Dundas/i);
+    await expect(page.getByTestId("verdict-card")).toContainText(/walk/i);
+
+    // Release slow Request 1 and verify newer Request 2 remains displayed with zero error flash
+    releaseSlowFirstRequest();
+    await page.waitForTimeout(150);
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/King & Spadina/i);
+    await expect(page.getByTestId("trip-summary-bar")).toContainText(/Yonge-Dundas/i);
+    await expect(page.getByTestId("error-panel")).toHaveCount(0);
   });
 
   test("meets mobile 360px overflow, >=44px tap targets, CLS < 0.05, and 4x CPU responsiveness budgets", async ({
@@ -360,8 +576,8 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
     await page.goto("/");
     await expectZeroHorizontalOverflow(page);
 
-    // Verify >= 44x44px touch targets on primary interactive controls
-    const controlIds = [
+    // Verify >= 44x44px touch targets on primary idle interactive controls
+    const idleControlIds = [
       "theme-toggle",
       "origin-input",
       "destination-input",
@@ -369,8 +585,10 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
       "swap-btn",
       "compare-submit",
       "quick-scenario-ttc-short",
+      "quick-scenario-ttc-bunched",
+      "quick-scenario-go-suburban",
     ];
-    for (const testId of controlIds) {
+    for (const testId of idleControlIds) {
       const box = await page.getByTestId(testId).boundingBox();
       expect(box, `Bounding box for ${testId}`).not.toBeNull();
       if (box) {
@@ -379,10 +597,20 @@ test.describe("Walk-or-Wait Real App E2E Flows, Themes, Accessibility & Resilien
       }
     }
 
-    // Trigger comparison on 360px viewport and verify CLS < 0.05 + zero overflow
+    // Trigger comparison on 360px viewport and verify collapsed summary bar tap targets + CLS < 0.05 + zero overflow
     await page.getByTestId("quick-scenario-ttc-short").click();
     await expect(page.getByTestId("verdict-card")).toBeVisible();
+    await expect(page.getByTestId("trip-summary-bar")).toBeVisible();
     await expectZeroHorizontalOverflow(page);
+
+    for (const testId of ["edit-trip-btn", "refresh-trip-btn"]) {
+      const box = await page.getByTestId(testId).boundingBox();
+      expect(box, `Bounding box for ${testId}`).not.toBeNull();
+      if (box) {
+        expect(box.width, `${testId} width`).toBeGreaterThanOrEqual(44);
+        expect(box.height, `${testId} height`).toBeGreaterThanOrEqual(44);
+      }
+    }
 
     const cls = await page.evaluate(() => {
       const win = globalThis as unknown as BrowserWindowLike;

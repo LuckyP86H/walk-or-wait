@@ -227,6 +227,139 @@ export const GOOGLE_ROUTES_TRANSIT_504_FIXTURE = {
 } as const;
 
 /**
+ * Routes API v2: TRANSIT (Essentials) — TTC Line 5 Eglinton (not published in gtfsrt.ttc.ca/trips/subway)
+ */
+export const GOOGLE_ROUTES_TRANSIT_LINE5_FIXTURE = {
+  routes: [
+    {
+      distanceMeters: 2100,
+      duration: "900s",
+      staticDuration: "900s",
+      legs: [
+        {
+          distanceMeters: 2100,
+          duration: "900s",
+          steps: [
+            {
+              distanceMeters: 150,
+              staticDuration: "120s",
+              travelMode: "WALK",
+              navigationInstruction: { instructions: "Walk to Eglinton Station" },
+            },
+            {
+              distanceMeters: 1800,
+              staticDuration: "660s",
+              travelMode: "TRANSIT",
+              transitDetails: {
+                stopDetails: {
+                  departureStop: { name: "Eglinton Station" },
+                  arrivalStop: { name: "Leaside Station" },
+                },
+                headsign: "Kennedy Station",
+                transitLine: {
+                  name: "Line 5 Eglinton",
+                  nameShort: "5",
+                  agencies: [{ name: "Toronto Transit Commission" }],
+                  vehicle: { type: "LIGHT_RAIL" },
+                },
+                stopCount: 3,
+              },
+            },
+            {
+              distanceMeters: 150,
+              staticDuration: "120s",
+              travelMode: "WALK",
+              navigationInstruction: { instructions: "Walk to destination" },
+            },
+          ],
+        },
+      ],
+    },
+  ],
+} as const;
+
+/**
+ * Routes API v2: WALK (Essentials) — longer ~22 min walk (1.9 km) for Line 5 transit comparison
+ */
+export const GOOGLE_ROUTES_WALK_LONG_FIXTURE = {
+  routes: [
+    {
+      distanceMeters: 1900,
+      duration: "1320s",
+      staticDuration: "1320s",
+      legs: [
+        {
+          distanceMeters: 1900,
+          duration: "1320s",
+          steps: [
+            {
+              distanceMeters: 1900,
+              staticDuration: "1320s",
+              travelMode: "WALK",
+              navigationInstruction: {
+                instructions: "Walk east on Eglinton Ave E",
+              },
+            },
+          ],
+        },
+      ],
+    },
+  ],
+} as const;
+
+/**
+ * Routes API v2: TRANSIT (Essentials) — YRT / VIVA Blue bus rapid transit along Yonge St
+ */
+export const GOOGLE_ROUTES_TRANSIT_VIVA_BLUE_FIXTURE = {
+  routes: [
+    {
+      distanceMeters: 6200,
+      duration: "1200s",
+      staticDuration: "1200s",
+      legs: [
+        {
+          distanceMeters: 6200,
+          duration: "1200s",
+          steps: [
+            {
+              distanceMeters: 120,
+              staticDuration: "120s",
+              travelMode: "WALK",
+              navigationInstruction: { instructions: "Walk to Finch GO Bus Terminal" },
+            },
+            {
+              distanceMeters: 5900,
+              staticDuration: "960s",
+              travelMode: "TRANSIT",
+              transitDetails: {
+                stopDetails: {
+                  departureStop: { name: "Finch GO Bus Terminal" },
+                  arrivalStop: { name: "Richmond Hill Centre" },
+                },
+                headsign: "Newmarket Terminal",
+                transitLine: {
+                  name: "Viva Blue",
+                  nameShort: "Viva Blue",
+                  agencies: [{ name: "York Region Transit" }],
+                  vehicle: { type: "BUS" },
+                },
+                stopCount: 6,
+              },
+            },
+            {
+              distanceMeters: 180,
+              staticDuration: "120s",
+              travelMode: "WALK",
+              navigationInstruction: { instructions: "Walk to destination" },
+            },
+          ],
+        },
+      ],
+    },
+  ],
+} as const;
+
+/**
  * Routes API v2: DRIVE (Pro TRAFFIC_AWARE) — 11 min live traffic vs 8 min static (+3 min delay)
  */
 export const GOOGLE_ROUTES_DRIVE_FIXTURE = {

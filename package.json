@@ -24,6 +24,7 @@
     "test:e2e": "playwright test",
     "test": "bun run test:evals && bun run test:worker",
     "check:no-js": "bun run scripts/check-no-js.ts",
+    "canary": "bun run scripts/live-canary.ts",
     "deploy:dry-run": "bun run build:web && wrangler deploy --dry-run --env=\"\""
   },
   "dependencies": {

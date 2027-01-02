@@ -1,7 +1,9 @@
 import type { ScoringOptions } from "../../src/shared/decision.ts";
 import type {
+  AlertJudgment,
   DecisionConfidence,
   ModeEstimate,
+  RecommendationDataBasis,
   TransitAlertSummary,
   TravelMode,
 } from "../../src/shared/types.ts";
@@ -15,14 +17,18 @@ export interface GoldenScenario {
     | "viva_york"
     | "degraded_alerts"
     | "edge_cases"
-    | "preferences";
+    | "preferences"
+    | "trustworthiness";
   estimates: ModeEstimate[];
   options?: Partial<ScoringOptions>;
+  alertJudgment?: AlertJudgment;
   expectedWinner: TravelMode | null;
   forbiddenWinners: TravelMode[];
   expectedCloseCall?: boolean;
   expectedDegradedData?: boolean;
   expectedConfidence?: DecisionConfidence;
+  expectedDataBasis?: RecommendationDataBasis;
+  minLimitationsCount?: number;
 }
 
 const NOW = "2026-12-31T13:30:00.000Z";
@@ -561,5 +567,129 @@ export const GOLDEN_SCENARIOS: readonly GoldenScenario[] = [
     expectedWinner: "transit",
     forbiddenWinners: ["drive"],
     expectedCloseCall: true,
+  },
+
+  // --- Category 7: Trustworthiness, Data Basis & Uncertainty Calibration ---
+  {
+    id: "G-29",
+    name: "Simulated demo fixture data never claims clear confidence and discloses sample basis",
+    category: "trustworthiness",
+    estimates: [
+      liveEstimate({
+        mode: "walk",
+        doorToDoorMinutes: 16,
+        freshness: {
+          status: "live",
+          source: "demo_fixture",
+          observedAt: NOW,
+          ageSec: 0,
+          degradedReason: "DEMO_MODE",
+        },
+      }),
+      liveEstimate({
+        mode: "transit",
+        doorToDoorMinutes: 28,
+        bunched: true,
+        freshness: {
+          status: "live",
+          source: "demo_fixture",
+          observedAt: NOW,
+          ageSec: 0,
+          degradedReason: "DEMO_MODE",
+        },
+      }),
+      liveEstimate({
+        mode: "drive",
+        doorToDoorMinutes: 25,
+        parkingBufferMinutes: 5,
+        freshness: {
+          status: "live",
+          source: "demo_fixture",
+          observedAt: NOW,
+          ageSec: 0,
+          degradedReason: "DEMO_MODE",
+        },
+      }),
+    ],
+    expectedWinner: "walk",
+    forbiddenWinners: ["transit", "drive"],
+    expectedConfidence: "degraded",
+    expectedDataBasis: "simulated",
+    minLimitationsCount: 1,
+  },
+  {
+    id: "G-30",
+    name: "Overlapping uncertainty ranges downgrade confidence from clear to close_call even when raw margin > 3m",
+    category: "trustworthiness",
+    estimates: [
+      liveEstimate({
+        mode: "walk",
+        doorToDoorMinutes: 24,
+        minMinutes: 20,
+        maxMinutes: 28,
+      }),
+      liveEstimate({
+        mode: "transit",
+        doorToDoorMinutes: 20,
+        transferCount: 0,
+        minMinutes: 17,
+        maxMinutes: 23,
+      }),
+      liveEstimate({
+        mode: "drive",
+        doorToDoorMinutes: 34,
+        parkingBufferMinutes: 5,
+      }),
+    ],
+    expectedWinner: "transit",
+    forbiddenWinners: ["drive"],
+    expectedCloseCall: false,
+    expectedConfidence: "close_call",
+    expectedDataBasis: "live",
+    minLimitationsCount: 1,
+  },
+  {
+    id: "G-31",
+    name: "Line 5 Eglinton scheduled-only subway winner never claims clear confidence and explains schedule basis",
+    category: "trustworthiness",
+    estimates: [
+      liveEstimate({ mode: "walk", doorToDoorMinutes: 65, distanceMeters: 5200 }),
+      liveEstimate({
+        mode: "transit",
+        doorToDoorMinutes: 18,
+        transferCount: 0,
+        freshness: {
+          status: "scheduled",
+          source: "google_routes",
+          observedAt: NOW,
+          ageSec: 0,
+          degradedReason: "SUBWAY_NO_LIVE",
+        },
+      }),
+      liveEstimate({ mode: "drive", doorToDoorMinutes: 32, parkingBufferMinutes: 5 }),
+    ],
+    expectedWinner: "transit",
+    forbiddenWinners: ["walk", "drive"],
+    expectedConfidence: "degraded",
+    expectedDegradedData: true,
+    expectedDataBasis: "mixed",
+    minLimitationsCount: 1,
+  },
+  {
+    id: "G-32",
+    name: "Degraded TTC alerts feed forces non-clear confidence and includes alert limitation note",
+    category: "trustworthiness",
+    estimates: [
+      liveEstimate({ mode: "walk", doorToDoorMinutes: 38, distanceMeters: 3000 }),
+      liveEstimate({ mode: "transit", doorToDoorMinutes: 14, transferCount: 0 }),
+      liveEstimate({ mode: "drive", doorToDoorMinutes: 25, parkingBufferMinutes: 5 }),
+    ],
+    alertJudgment: { status: "feed_degraded" },
+    expectedWinner: "transit",
+    forbiddenWinners: ["walk"],
+    expectedConfidence: "degraded",
+    expectedDegradedData: true,
+    expectedDataBasis: "mixed",
+    minLimitationsCount: 1,
   },
 ];

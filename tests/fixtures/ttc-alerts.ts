@@ -99,3 +99,93 @@ export const TTC_HTML_TRAP_FIXTURE = `<!DOCTYPE html>
 <head><title>Service Temporarily Unavailable</title></head>
 <body><h1>TTC Real-Time Feed</h1><p>Endpoint not found or temporarily unavailable.</p></body>
 </html>`;
+
+/**
+ * Sanitized GTFS-RT text-format fixture mimicking https://gtfsrt.ttc.ca/trips/subway?format=text.
+ * Matches live TTC coverage: active trips for Lines 1, 2, 4, and 6; Line 5 Eglinton is omitted.
+ */
+export function buildTtcSubwayTextFixture(timestampSec: number): string {
+  return `header {
+  gtfs_realtime_version: "2.0"
+  incrementality: FULL_DATASET
+  timestamp: ${timestampSec}
+}
+entity {
+  id: "1|N|train-101"
+  trip_update {
+    trip {
+      trip_id: "trip-line1-101"
+      route_id: "1"
+    }
+    vehicle {
+      id: "veh-101"
+    }
+    stop_time_update {
+      stop_sequence: 1
+      arrival {
+        time: ${timestampSec + 120}
+      }
+      stop_id: "14411"
+    }
+    stop_time_update {
+      stop_sequence: 2
+      arrival {
+        time: ${timestampSec + 240}
+      }
+      stop_id: "14412"
+    }
+  }
+}
+entity {
+  id: "2|E|train-202"
+  trip_update {
+    trip {
+      trip_id: "trip-line2-202"
+      route_id: "2"
+    }
+    vehicle {
+      id: "veh-202"
+    }
+    stop_time_update {
+      stop_sequence: 4
+      arrival {
+        time: ${timestampSec + 180}
+      }
+      stop_id: "14445"
+    }
+  }
+}
+entity {
+  id: "4|W|train-404"
+  trip_update {
+    trip {
+      trip_id: "trip-line4-404"
+      route_id: "4"
+    }
+    stop_time_update {
+      stop_sequence: 2
+      arrival {
+        time: ${timestampSec + 210}
+      }
+      stop_id: "14502"
+    }
+  }
+}
+entity {
+  id: "6|E|train-606"
+  trip_update {
+    trip {
+      trip_id: "trip-line6-606"
+      route_id: "6"
+    }
+    stop_time_update {
+      stop_sequence: 3
+      arrival {
+        time: ${timestampSec + 300}
+      }
+      stop_id: "14603"
+    }
+  }
+}
+`;
+}

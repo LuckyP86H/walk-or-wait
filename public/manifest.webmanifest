@@ -1,0 +1,19 @@
+{
+  "name": "Walk-or-Wait",
+  "short_name": "Walk-or-Wait",
+  "description": "Compare walking, public transit, and driving across the Greater Toronto Area.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6fafc",
+  "theme_color": "#f6fafc",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "id": "/",
+  "scope": "/"
+}

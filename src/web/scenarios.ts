@@ -9,14 +9,14 @@ export interface QuickScenario {
 }
 
 /**
- * Five curated Greater Toronto Area example routes aligned with backend demo fixtures
- * so commuters (and E2E tests) can test realistic walk/transit/drive scenarios in one tap.
+ * Three concise Greater Toronto Area example routes shown only while idle.
+ * Users and tests can still search any GTA location (e.g. St. George to Bloor-Yonge).
  */
 export const QUICK_SCENARIOS: readonly QuickScenario[] = [
   {
     id: "ttc-short",
     testId: "quick-scenario-ttc-short",
-    label: "Union → Eaton Centre",
+    label: "TTC short wait",
     origin: {
       label: "Union Station, Toronto",
       placeId: "demo-union-station",
@@ -31,7 +31,7 @@ export const QUICK_SCENARIOS: readonly QuickScenario[] = [
   {
     id: "ttc-bunched",
     testId: "quick-scenario-ttc-bunched",
-    label: "King & Spadina → Yonge-Dundas",
+    label: "Bunched streetcar",
     origin: {
       label: "King & Spadina, Toronto",
       placeId: "demo-king-spadina",
@@ -46,7 +46,7 @@ export const QUICK_SCENARIOS: readonly QuickScenario[] = [
   {
     id: "go-suburban",
     testId: "quick-scenario-go-suburban",
-    label: "Union → Square One",
+    label: "GO vs Drive",
     origin: {
       label: "Union Station, Toronto",
       placeId: "demo-union-station",
@@ -58,41 +58,11 @@ export const QUICK_SCENARIOS: readonly QuickScenario[] = [
       coords: { lat: 43.5933, lng: -79.6425 },
     },
   },
-  {
-    id: "viva-corridor",
-    testId: "quick-scenario-viva-corridor",
-    label: "Finch → Vaughan MC",
-    origin: {
-      label: "Finch Station, North York",
-      placeId: "demo-finch-station",
-      coords: { lat: 43.7805, lng: -79.415 },
-    },
-    destination: {
-      label: "Vaughan Metropolitan Centre",
-      placeId: "demo-vaughan-metro",
-      coords: { lat: 43.7942, lng: -79.5275 },
-    },
-  },
-  {
-    id: "ttc-degraded",
-    testId: "quick-scenario-ttc-degraded",
-    label: "St. George → Bloor-Yonge",
-    origin: {
-      label: "St. George Station, Toronto",
-      placeId: "demo-st-george",
-      coords: { lat: 43.6682, lng: -79.3997 },
-    },
-    destination: {
-      label: "Bloor-Yonge Station, Toronto",
-      placeId: "demo-bloor-yonge",
-      coords: { lat: 43.6709, lng: -79.3858 },
-    },
-  },
 ];
 
 export const MODE_LABELS: Record<TravelMode, string> = {
   walk: "Walk",
-  transit: "Public transit",
+  transit: "Transit",
   drive: "Drive",
 };
 
@@ -104,6 +74,34 @@ export function formatMinutes(minutes: number): string {
     return rem > 0 ? `${hrs} hr ${rem} min` : `${hrs} hr`;
   }
   return `${rounded} min`;
+}
+
+export function formatMinuteRange(
+  minutes: number,
+  minMinutes?: number,
+  maxMinutes?: number,
+): string {
+  if (
+    typeof minMinutes === "number" &&
+    typeof maxMinutes === "number" &&
+    Number.isFinite(minMinutes) &&
+    Number.isFinite(maxMinutes)
+  ) {
+    const lo = Math.max(1, Math.round(minMinutes));
+    const hi = Math.max(lo, Math.round(maxMinutes));
+    if (hi > lo && hi < 60) {
+      return `${lo}–${hi} min`;
+    }
+    if (hi > lo && hi >= 60) {
+      const loHrs = Math.floor(lo / 60);
+      const hiHrs = Math.floor(hi / 60);
+      if (loHrs > 0 && loHrs === hiHrs) {
+        return `${loHrs} hr ${lo % 60}–${hi % 60} min`;
+      }
+      return `${formatMinutes(lo)}–${formatMinutes(hi)}`;
+    }
+  }
+  return formatMinutes(minutes);
 }
 
 export function formatDistance(meters: number | null): string | null {
@@ -120,30 +118,28 @@ export function formatArrivalClock(minutesFromNow: number, generatedAtIso?: stri
   const baseMs = generatedAtIso ? Date.parse(generatedAtIso) : Number.NaN;
   const startMs = Number.isFinite(baseMs) ? baseMs : Date.now();
   const target = new Date(startMs + Math.round(minutesFromNow) * 60_000);
-  return `Arrives ${target.toLocaleTimeString("en-CA", { timeZone: "America/Toronto", hour: "numeric", minute: "2-digit", timeZoneName: "short" })}`;
+  return `Arrives ${target.toLocaleTimeString("en-CA", {
+    timeZone: "America/Toronto",
+    hour: "numeric",
+    minute: "2-digit",
+  })}`;
 }
 
-export function formatFreshnessBadge(freshness: FeedFreshness): {
+export function getModeWarningBadge(freshness: FeedFreshness): {
   label: string;
-  tone: "live" | "warn" | "neutral" | "error";
-} {
+  tone: "warn" | "error";
+} | null {
   if (freshness.status === "unavailable") {
     return { label: "Unavailable", tone: "error" };
   }
   if (freshness.status === "stale") {
-    return { label: "Stale", tone: "warn" };
+    return { label: "Delayed feed", tone: "warn" };
   }
   if (freshness.status === "scheduled") {
     return { label: "Schedule only", tone: "warn" };
   }
-  if (freshness.source === "demo_fixture" || freshness.degradedReason === "DEMO_MODE") {
-    return { label: "Simulated", tone: "neutral" };
-  }
   if (freshness.status === "estimated") {
     return { label: "Estimated", tone: "warn" };
   }
-  return {
-    label: freshness.ageSec > 90 ? `Live · ${Math.round(freshness.ageSec / 60)}m old` : "Live",
-    tone: "live",
-  };
+  return null;
 }

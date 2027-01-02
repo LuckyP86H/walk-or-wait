@@ -8,7 +8,7 @@ import type {
   ResolvePlaceResponse,
 } from "../shared/types.ts";
 
-export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError; aborted?: true };
 
 function isApiError(value: unknown): value is ApiError {
   if (typeof value !== "object" || value === null) {
@@ -41,19 +41,10 @@ async function postJson<TRequest, TResponse>(
         : AbortSignal.timeout(20_000),
     });
   } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") {
+    if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
       return {
         ok: false,
-        error: {
-          code: "UPSTREAMS_UNAVAILABLE",
-          message: "That took too long. Check your connection and try again.",
-          retryable: true,
-        },
-      };
-    }
-    if (err instanceof DOMException && err.name === "AbortError") {
-      return {
-        ok: false,
+        aborted: true,
         error: {
           code: "UPSTREAMS_UNAVAILABLE",
           message: "Request was cancelled.",
@@ -75,7 +66,30 @@ async function postJson<TRequest, TResponse>(
   try {
     parsedBody = await response.json();
   } catch {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        error: {
+          code: "UPSTREAMS_UNAVAILABLE",
+          message: "Request was cancelled.",
+          retryable: true,
+        },
+      };
+    }
     parsedBody = null;
+  }
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      error: {
+        code: "UPSTREAMS_UNAVAILABLE",
+        message: "Request was cancelled.",
+        retryable: true,
+      },
+    };
   }
 
   if (!response.ok) {

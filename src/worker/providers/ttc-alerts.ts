@@ -6,6 +6,7 @@ import type {
   TransitAlertSeverity,
   TransitAlertSummary,
 } from "../../shared/types.ts";
+import { feedTimestampIso, plausibleFeedTimestampSec, readTextCapped } from "./feed-utils.ts";
 
 export const TTC_ALERTS_TEXT_URL = "https://gtfsrt.ttc.ca/alerts/all?format=text";
 export const TTC_ALERTS_TIMEOUT_MS = 2_200;
@@ -39,9 +40,11 @@ export interface FetchTtcAlertsOptions {
 }
 
 let cachedLkgSnapshot: CachedAlertsSnapshot | null = null;
+const inFlightTtcAlerts = new Map<string, Promise<ProviderResult<TransitAlertSummary[]>>>();
 
 export function resetTtcAlertsCache(): void {
   cachedLkgSnapshot = null;
+  inFlightTtcAlerts.clear();
 }
 
 export function getCachedTtcAlertsSnapshot(): CachedAlertsSnapshot | null {
@@ -59,95 +62,80 @@ function unescapeTextprotoString(raw: string): string {
     .trim();
 }
 
-function isIdentifierChar(ch: string | undefined): boolean {
-  return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+function findMatchingBrace(text: string, openBrace: number): number {
+  const tokenPattern = /["{}\\]/g;
+  tokenPattern.lastIndex = openBrace + 1;
+  let depth = 1;
+  let inQuotes = false;
+
+  let match = tokenPattern.exec(text);
+  while (match !== null) {
+    const token = match[0];
+    if (inQuotes) {
+      if (token === "\\") {
+        tokenPattern.lastIndex = match.index + 2;
+      } else if (token === '"') {
+        inQuotes = false;
+      }
+    } else if (token === '"') {
+      inQuotes = true;
+    } else if (token === "{") {
+      depth += 1;
+    } else if (token === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return match.index;
+      }
+    }
+    match = tokenPattern.exec(text);
+  }
+
+  return -1;
 }
 
 /**
  * Extracts direct top-level `blockName { ... }` bodies from a textproto slice,
- * ignoring quoted strings and nested braces cleanly for both single-line and multi-line inputs.
+ * skipping quoted strings and nested braces cleanly for both single-line and multi-line inputs.
  */
 function extractTopLevelBlocks(text: string, blockName: string): string[] {
   const blocks: string[] = [];
+  const tokenPattern = new RegExp(`["{}\\\\]|\\b${blockName}\\s*\\{`, "g");
   let depth = 0;
   let inQuotes = false;
-  let escaped = false;
-  let i = 0;
 
-  while (i < text.length) {
-    const ch = text[i];
+  let match = tokenPattern.exec(text);
+  while (match !== null) {
+    const token = match[0];
 
     if (inQuotes) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
+      if (token === "\\") {
+        tokenPattern.lastIndex = match.index + 2;
+      } else if (token === '"') {
         inQuotes = false;
       }
-      i += 1;
+      match = tokenPattern.exec(text);
       continue;
     }
 
-    if (ch === '"') {
+    if (token === '"') {
       inQuotes = true;
-      i += 1;
-      continue;
-    }
-
-    if (depth === 0 && text.startsWith(blockName, i) && !isIdentifierChar(text[i - 1])) {
-      let cursor = i + blockName.length;
-      if (!isIdentifierChar(text[cursor])) {
-        while (cursor < text.length && /\s/.test(text[cursor] ?? "")) {
-          cursor += 1;
-        }
-        if (text[cursor] === "{") {
-          const openBrace = cursor;
-          let blockDepth = 0;
-          let blockQuotes = false;
-          let blockEscaped = false;
-          let endIndex = -1;
-
-          for (let j = openBrace; j < text.length; j += 1) {
-            const inner = text[j];
-            if (blockQuotes) {
-              if (blockEscaped) {
-                blockEscaped = false;
-              } else if (inner === "\\") {
-                blockEscaped = true;
-              } else if (inner === '"') {
-                blockQuotes = false;
-              }
-              continue;
-            }
-            if (inner === '"') {
-              blockQuotes = true;
-            } else if (inner === "{") {
-              blockDepth += 1;
-            } else if (inner === "}") {
-              blockDepth -= 1;
-              if (blockDepth === 0) {
-                endIndex = j;
-                break;
-              }
-            }
-          }
-
-          if (endIndex !== -1) {
-            blocks.push(text.slice(openBrace + 1, endIndex));
-            i = endIndex + 1;
-            continue;
-          }
-        }
-      }
-    }
-
-    if (ch === "{") {
+    } else if (token === "{") {
       depth += 1;
-    } else if (ch === "}") {
+    } else if (token === "}") {
       depth = Math.max(0, depth - 1);
+    } else if (depth === 0) {
+      const openBrace = match.index + token.length - 1;
+      const endIndex = findMatchingBrace(text, openBrace);
+      if (endIndex === -1) {
+        break;
+      }
+      blocks.push(text.slice(openBrace + 1, endIndex));
+      tokenPattern.lastIndex = endIndex + 1;
+    } else {
+      depth += 1;
     }
-    i += 1;
+
+    match = tokenPattern.exec(text);
   }
 
   return blocks;
@@ -243,7 +231,7 @@ export function parseTtcAlertsText(rawText: string, now: Date = new Date()): Par
     parsedTs !== null && Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : null;
   const observedAt =
     headerTimestampSec !== null
-      ? new Date(headerTimestampSec * 1000).toISOString()
+      ? feedTimestampIso(headerTimestampSec, Math.floor(now.getTime() / 1000))
       : now.toISOString();
 
   const entityBlocks = extractTopLevelBlocks(rawText, "entity");
@@ -298,14 +286,14 @@ export function selectAlertSnapshot(
   freshness: FeedFreshness;
   usedLkgFallback: boolean;
 } {
-  const incomingTs = incoming.headerTimestampSec ?? nowSec;
+  const incomingTs = plausibleFeedTimestampSec(incoming.headerTimestampSec, nowSec) ?? nowSec;
 
   if (incoming.alerts.length > 0) {
     const ageSec = Math.max(0, nowSec - incomingTs);
     const snapshot: CachedAlertsSnapshot = {
       alerts: incoming.alerts,
       headerTimestampSec: incomingTs,
-      observedAt: new Date(incomingTs * 1000).toISOString(),
+      observedAt: feedTimestampIso(incomingTs, nowSec),
       fetchedAtSec: nowSec,
     };
     return {
@@ -337,7 +325,7 @@ export function selectAlertSnapshot(
     };
   }
 
-  const observedAt = new Date(incomingTs * 1000).toISOString();
+  const observedAt = feedTimestampIso(incomingTs, nowSec);
   const ageSec = Math.max(0, nowSec - incomingTs);
   const emptySnapshot: CachedAlertsSnapshot = {
     alerts: [],
@@ -376,35 +364,12 @@ function lkgFallbackResult(
   };
 }
 
-/**
- * Fetches active TTC GTFS-RT service alerts with Anti-Flap LKG caching and HTML-on-200 protection.
- */
-export async function fetchTtcAlerts(
-  options: FetchTtcAlertsOptions = {},
+async function performTtcAlertsFetch(
+  url: string,
+  fetchImpl: typeof fetch,
+  now: Date,
+  nowSec: number,
 ): Promise<ProviderResult<TransitAlertSummary[]>> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const now = options.now ?? new Date();
-  const nowSec = Math.floor(now.getTime() / 1000);
-  const url = options.url ?? TTC_ALERTS_TEXT_URL;
-
-  if (
-    !options.bypassFreshCache &&
-    cachedLkgSnapshot &&
-    nowSec - cachedLkgSnapshot.fetchedAtSec < TTC_ALERTS_FRESH_TTL_SEC
-  ) {
-    const ageSec = Math.max(0, nowSec - cachedLkgSnapshot.headerTimestampSec);
-    return {
-      ok: true,
-      data: cachedLkgSnapshot.alerts,
-      freshness: {
-        status: ageSec <= TTC_ALERTS_FRESH_TTL_SEC ? "live" : "stale",
-        source: "ttc_alerts",
-        observedAt: cachedLkgSnapshot.observedAt,
-        ageSec,
-      },
-    };
-  }
-
   let response: Response;
   try {
     response = await fetchImpl(url, {
@@ -458,7 +423,8 @@ export async function fetchTtcAlerts(
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   let bodyText: string;
   try {
-    bodyText = await response.text();
+    bodyText = (await readTextCapped(response)) ?? "";
+    if (!bodyText) throw new Error("oversized");
   } catch {
     return {
       ok: false,
@@ -512,6 +478,47 @@ export async function fetchTtcAlerts(
     data: selected.alerts,
     freshness: selected.freshness,
   };
+}
+
+/**
+ * Fetches active TTC GTFS-RT service alerts with single-flight coalescing, Anti-Flap LKG caching, and HTML-on-200 protection.
+ */
+export async function fetchTtcAlerts(
+  options: FetchTtcAlertsOptions = {},
+): Promise<ProviderResult<TransitAlertSummary[]>> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const now = options.now ?? new Date();
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const url = options.url ?? TTC_ALERTS_TEXT_URL;
+
+  if (
+    !options.bypassFreshCache &&
+    cachedLkgSnapshot &&
+    nowSec - cachedLkgSnapshot.fetchedAtSec < TTC_ALERTS_FRESH_TTL_SEC
+  ) {
+    const ageSec = Math.max(0, nowSec - cachedLkgSnapshot.headerTimestampSec);
+    return {
+      ok: true,
+      data: cachedLkgSnapshot.alerts,
+      freshness: {
+        status: ageSec <= TTC_ALERTS_FRESH_TTL_SEC ? "live" : "stale",
+        source: "ttc_alerts",
+        observedAt: cachedLkgSnapshot.observedAt,
+        ageSec,
+      },
+    };
+  }
+
+  const existing = inFlightTtcAlerts.get(url);
+  if (existing && !options.bypassFreshCache) {
+    return existing;
+  }
+
+  const pending = performTtcAlertsFetch(url, fetchImpl, now, nowSec).finally(() => {
+    if (inFlightTtcAlerts.get(url) === pending) inFlightTtcAlerts.delete(url);
+  });
+  inFlightTtcAlerts.set(url, pending);
+  return pending;
 }
 
 function normalizeRouteToken(raw: string): string {

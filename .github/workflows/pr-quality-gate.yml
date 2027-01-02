@@ -89,6 +89,7 @@ jobs:
         run: |
           PREVIEW_NAME="pr-${{ github.event.pull_request.number }}"
           OUT=$(bunx wrangler preview \
+            --env preview \
             --name "$PREVIEW_NAME" \
             --var ENVIRONMENT:preview \
             --var WALK_OR_WAIT_DEMO_MODE:true 2>&1)
@@ -158,4 +159,4 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           PREVIEW_NAME="pr-${{ github.event.pull_request.number }}"
-          bunx wrangler preview delete --name "$PREVIEW_NAME" --skip-confirmation
+          bunx wrangler preview delete --env preview --name "$PREVIEW_NAME" --skip-confirmation

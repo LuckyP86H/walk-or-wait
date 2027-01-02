@@ -29,65 +29,10 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Probe live read-only TTC Service Alerts feed (keyless)
-        run: |
-          bun -e '
-            const url = "https://gtfsrt.ttc.ca/alerts/all?format=text";
-            const start = performance.now();
-            const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-            const elapsedMs = Math.round(performance.now() - start);
-            const contentType = res.headers.get("content-type") ?? "";
-            const body = await res.text();
-            if (!res.ok) throw new Error(`TTC alerts HTTP ${res.status}`);
-            if (contentType.includes("text/html") || body.trimStart().startsWith("<!DOCTYPE")) {
-              throw new Error("TTC alerts returned HTML trap instead of GTFS-RT text");
-            }
-            if (!body.includes("gtfs_realtime_version")) {
-              throw new Error("TTC alerts response missing gtfs_realtime_version header");
-            }
-            const entities = (body.match(/^entity\s*\{/gm) ?? []).length;
-            console.log(JSON.stringify({ ok: true, feed: "ttc_alerts", status: res.status, elapsedMs, entities }));
-          '
-
-      - name: Probe staging /api/health & /api/compare (when STAGING_BASE_URL is configured)
-        if: ${{ vars.STAGING_BASE_URL != '' }}
+      - name: Run pure TypeScript GTA live-API canary (TTC Alerts, TTC Subway, YRT/VIVA Alerts & optional staging)
         env:
-          STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
-          CANARY_AUTH_TOKEN: ${{ secrets.CANARY_AUTH_TOKEN }}
-        run: |
-          bun -e '
-            const base = process.env.STAGING_BASE_URL.replace(/\/$/, "");
-            const headers: Record<string, string> = { "content-type": "application/json" };
-            if (process.env.CANARY_AUTH_TOKEN) {
-              headers["authorization"] = `Bearer ${process.env.CANARY_AUTH_TOKEN}`;
-            }
-
-            const healthRes = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(5000) });
-            if (!healthRes.ok) throw new Error(`Staging /api/health returned HTTP ${healthRes.status}`);
-            const health = await healthRes.json();
-            if (!health.ok) throw new Error("Staging /api/health reported ok=false");
-
-            const t0 = performance.now();
-            const compareRes = await fetch(`${base}/api/compare`, {
-              method: "POST",
-              headers,
-              signal: AbortSignal.timeout(6000),
-              body: JSON.stringify({
-                origin: { label: "Union Station", coords: { lat: 43.6453, lng: -79.3806 } },
-                destination: { label: "CF Toronto Eaton Centre", coords: { lat: 43.6544, lng: -79.3807 } },
-              }),
-            });
-            const durationMs = Math.round(performance.now() - t0);
-            if (!compareRes.ok) throw new Error(`Staging /api/compare returned HTTP ${compareRes.status}`);
-            const data = await compareRes.json();
-            if (!data.recommendation?.headline || !Array.isArray(data.estimates)) {
-              throw new Error("Staging /api/compare response failed contract check");
-            }
-            if (durationMs > 3500) {
-              throw new Error(`Staging /api/compare breached 3500ms p95 SLO (${durationMs}ms)`);
-            }
-            console.log(JSON.stringify({ ok: true, stage: "staging_compare", durationMs, demoMode: data.demoMode, recommendedMode: data.recommendation.recommendedMode }));
-          '
+          CANARY_BASE_URL: ${{ vars.STAGING_BASE_URL }}
+        run: bun run scripts/live-canary.ts
 
       - name: Alert on canary failure (deduplicated issue; never blocks unrelated PRs)
         if: failure()

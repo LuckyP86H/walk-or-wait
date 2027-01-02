@@ -31,13 +31,13 @@
       "ratelimits": [
         {
           "name": "COMPARE_RATE_LIMITER",
-          "namespace_id": "3101",
-          "simple": { "limit": 20, "period": 60 }
+          "namespace_id": "3103",
+          "simple": { "limit": 120, "period": 60 }
         },
         {
           "name": "PLACES_RATE_LIMITER",
-          "namespace_id": "3102",
-          "simple": { "limit": 60, "period": 60 }
+          "namespace_id": "3104",
+          "simple": { "limit": 120, "period": 60 }
         }
       ],
       "vars": {
