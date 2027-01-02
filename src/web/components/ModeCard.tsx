@@ -184,6 +184,19 @@ export function ModeCard({ estimate, score, recommended, generatedAt }: ModeCard
                 {MODE_LABELS[estimate.mode]}
               </span>
 
+              {recommended ? (
+                <span
+                  data-testid="recommended-badge"
+                  className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold"
+                  style={{
+                    backgroundColor: "var(--color-accent-soft)",
+                    color: "var(--color-accent-soft-ink)",
+                  }}
+                >
+                  Recommended
+                </span>
+              ) : null}
+
               {lineTag ? (
                 <span className="text-sm font-medium" style={{ color: "var(--color-ink-2)" }}>
                   {lineTag}

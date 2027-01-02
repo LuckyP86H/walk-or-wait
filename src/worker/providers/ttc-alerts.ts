@@ -6,6 +6,7 @@ import type {
   TransitAlertSeverity,
   TransitAlertSummary,
 } from "../../shared/types.ts";
+import { feedTimestampIso, plausibleFeedTimestampSec, readTextCapped } from "./feed-utils.ts";
 
 export const TTC_ALERTS_TEXT_URL = "https://gtfsrt.ttc.ca/alerts/all?format=text";
 export const TTC_ALERTS_TIMEOUT_MS = 2_200;
@@ -230,7 +231,7 @@ export function parseTtcAlertsText(rawText: string, now: Date = new Date()): Par
     parsedTs !== null && Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : null;
   const observedAt =
     headerTimestampSec !== null
-      ? new Date(headerTimestampSec * 1000).toISOString()
+      ? feedTimestampIso(headerTimestampSec, Math.floor(now.getTime() / 1000))
       : now.toISOString();
 
   const entityBlocks = extractTopLevelBlocks(rawText, "entity");
@@ -285,14 +286,14 @@ export function selectAlertSnapshot(
   freshness: FeedFreshness;
   usedLkgFallback: boolean;
 } {
-  const incomingTs = incoming.headerTimestampSec ?? nowSec;
+  const incomingTs = plausibleFeedTimestampSec(incoming.headerTimestampSec, nowSec) ?? nowSec;
 
   if (incoming.alerts.length > 0) {
     const ageSec = Math.max(0, nowSec - incomingTs);
     const snapshot: CachedAlertsSnapshot = {
       alerts: incoming.alerts,
       headerTimestampSec: incomingTs,
-      observedAt: new Date(incomingTs * 1000).toISOString(),
+      observedAt: feedTimestampIso(incomingTs, nowSec),
       fetchedAtSec: nowSec,
     };
     return {
@@ -324,7 +325,7 @@ export function selectAlertSnapshot(
     };
   }
 
-  const observedAt = new Date(incomingTs * 1000).toISOString();
+  const observedAt = feedTimestampIso(incomingTs, nowSec);
   const ageSec = Math.max(0, nowSec - incomingTs);
   const emptySnapshot: CachedAlertsSnapshot = {
     alerts: [],
@@ -422,7 +423,8 @@ async function performTtcAlertsFetch(
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   let bodyText: string;
   try {
-    bodyText = await response.text();
+    bodyText = (await readTextCapped(response)) ?? "";
+    if (!bodyText) throw new Error("oversized");
   } catch {
     return {
       ok: false,
@@ -513,7 +515,7 @@ export async function fetchTtcAlerts(
   }
 
   const pending = performTtcAlertsFetch(url, fetchImpl, now, nowSec).finally(() => {
-    inFlightTtcAlerts.delete(url);
+    if (inFlightTtcAlerts.get(url) === pending) inFlightTtcAlerts.delete(url);
   });
   inFlightTtcAlerts.set(url, pending);
   return pending;

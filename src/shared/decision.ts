@@ -231,7 +231,7 @@ function computeUncertaintyBounds(
 
   const floorRaw = Math.floor(rawMinutes);
   const ceilRaw = Math.ceil(rawMinutes);
-  const minFloor = rawMinutes === 0 ? 0 : 1;
+  const minFloor = Math.min(1, rawMinutes);
 
   let minMinutes =
     minus === 0
@@ -247,8 +247,8 @@ function computeUncertaintyBounds(
   }
 
   return {
-    minMinutes: roundMinutes(minMinutes),
-    maxMinutes: roundMinutes(maxMinutes),
+    minMinutes: roundMinutes(Math.min(minMinutes, rawMinutes)),
+    maxMinutes: roundMinutes(Math.max(maxMinutes, rawMinutes)),
   };
 }
 
@@ -436,7 +436,12 @@ function determineDataBasis(
   if (liveCount === 0) {
     return "estimated";
   }
-  if (liveCount === usable.length && !hasOutage && alertJudgment?.status !== "feed_degraded") {
+  if (
+    liveCount === usable.length &&
+    !hasOutage &&
+    alertJudgment?.status !== "feed_degraded" &&
+    !(alertJudgment?.status === "assessed" && alertJudgment.probability >= 0.85)
+  ) {
     return "live";
   }
   return "mixed";
@@ -457,6 +462,14 @@ function buildLimitations(
 
   if (dataBasis === "simulated") {
     pushUnique("Sample GTA times shown — live routing API key is not configured yet.");
+  } else if (
+    estimates.some((estimate) => isUsableEstimate(estimate) && isSimulatedEstimate(estimate))
+  ) {
+    pushUnique("Some options use sample GTA times, not live routing.");
+  }
+
+  if (alertJudgment?.status === "assessed" && alertJudgment.probability >= 0.85) {
+    pushUnique("A live service alert is very likely to affect this transit trip.");
   }
 
   const transit = estimates.find((estimate) => estimate.mode === "transit");
@@ -506,14 +519,14 @@ function buildLimitations(
     pushUnique("Live TTC service alerts could not be checked right now.");
   }
 
+  if (rangesOverlap) {
+    pushUnique("Top options overlap in likely arrival time, so either could be faster.");
+  }
+
   if (drive && isUsableEstimate(drive) && (drive.parkingBufferMinutes ?? 0) > 0) {
     pushUnique(
       `Driving estimate includes a ${Math.round(drive.parkingBufferMinutes ?? 0)}-min parking buffer.`,
     );
-  }
-
-  if (rangesOverlap) {
-    pushUnique("Top options overlap in likely arrival time, so either could be faster.");
   }
 
   return notes;
@@ -768,12 +781,25 @@ export function scoreAndRecommend(
     confidence = "clear";
   }
 
-  const { headline, rationale } = buildRecommendationCopy(
-    winner,
-    runnerUp,
-    closeCall,
-    rangesOverlap,
-  );
+  const copy = buildRecommendationCopy(winner, runnerUp, closeCall, rangesOverlap);
+  const headline = copy.headline;
+  // Disclose the winner's own reliability penalty: a disrupted winner must
+  // not read as an unqualified saving.
+  const winnerReliabilityPenalty = [...winner.penalties]
+    .filter((penalty) =>
+      [
+        "TRANSIT_ALERT_SEVERE",
+        "TRANSIT_ALERT_MAJOR",
+        "TRANSIT_BUNCHING",
+        "TRANSIT_STALE_FEED",
+        "TRANSIT_SCHEDULED_ONLY",
+        "ESTIMATED_FALLBACK",
+      ].includes(penalty.code),
+    )
+    .sort((a, b) => b.minutes - a.minutes)[0];
+  const rationale = winnerReliabilityPenalty
+    ? `${copy.rationale.replace(/\.$/, "")} — note ${lowerFirst(winnerReliabilityPenalty.reason)}.`
+    : copy.rationale;
   const limitations = buildLimitations(estimates, dataBasis, rangesOverlap, alertJudgment);
 
   // Build plain-language trade-offs for every non-winning mode in predictable order

@@ -6,6 +6,7 @@ import type {
   TransitAlertSeverity,
   TransitAlertSummary,
 } from "../../shared/types.ts";
+import { feedTimestampIso, plausibleFeedTimestampSec, readBodyCapped } from "./feed-utils.ts";
 
 export const YRT_ALERTS_PROTO_URL = "https://rtu.york.ca/gtfsrealtime/ServiceAlerts";
 export const YRT_ALERTS_TIMEOUT_MS = 2_200;
@@ -530,7 +531,7 @@ export function parseYrtAlertsBinary(
 
   const observedAt =
     headerTimestampSec !== null
-      ? new Date(headerTimestampSec * 1000).toISOString()
+      ? feedTimestampIso(headerTimestampSec, Math.floor(now.getTime() / 1000))
       : now.toISOString();
 
   const alerts: TransitAlertSummary[] = [];
@@ -603,14 +604,14 @@ export function selectYrtAlertSnapshot(
   freshness: FeedFreshness;
   usedLkgFallback: boolean;
 } {
-  const incomingTs = incoming.headerTimestampSec ?? nowSec;
+  const incomingTs = plausibleFeedTimestampSec(incoming.headerTimestampSec, nowSec) ?? nowSec;
 
   if (incoming.alerts.length > 0) {
     const ageSec = Math.max(0, nowSec - incomingTs);
     const snapshot: CachedYrtAlertsSnapshot = {
       alerts: incoming.alerts,
       headerTimestampSec: incomingTs,
-      observedAt: new Date(incomingTs * 1000).toISOString(),
+      observedAt: feedTimestampIso(incomingTs, nowSec),
       fetchedAtSec: nowSec,
     };
     return {
@@ -642,7 +643,7 @@ export function selectYrtAlertSnapshot(
     };
   }
 
-  const observedAt = new Date(incomingTs * 1000).toISOString();
+  const observedAt = feedTimestampIso(incomingTs, nowSec);
   const ageSec = Math.max(0, nowSec - incomingTs);
   const emptySnapshot: CachedYrtAlertsSnapshot = {
     alerts: [],
@@ -742,7 +743,8 @@ async function performYrtAlertsFetch(
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   let bytes: Uint8Array;
   try {
-    bytes = new Uint8Array(await response.arrayBuffer());
+    bytes = (await readBodyCapped(response)) ?? new Uint8Array(0);
+    if (bytes.byteLength === 0) throw new Error("oversized");
   } catch {
     return {
       ok: false,
@@ -833,7 +835,7 @@ export async function fetchYrtAlerts(
   }
 
   const pending = performYrtAlertsFetch(url, fetchImpl, now, nowSec).finally(() => {
-    inFlightYrtAlerts.delete(url);
+    if (inFlightYrtAlerts.get(url) === pending) inFlightYrtAlerts.delete(url);
   });
   inFlightYrtAlerts.set(url, pending);
   return pending;

@@ -69,6 +69,10 @@ export function loadRecentTrips(): RecentTrip[] {
     return [];
   }
   try {
+    // PR#1 stored recents (possibly including GPS coords) and preferences
+    // under legacy keys; delete them so private coords do not linger.
+    window.localStorage.removeItem("walk-or-wait-recents");
+    window.localStorage.removeItem("walk-or-wait-prefs");
     const raw = window.localStorage.getItem(RECENT_TRIPS_STORAGE_KEY);
     if (!raw) {
       return [];

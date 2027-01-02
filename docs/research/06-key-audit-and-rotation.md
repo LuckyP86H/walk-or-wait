@@ -1,6 +1,6 @@
 # 06 — API Key Audit, Live Verification & Secret Rotation Plan
 
-**Project:** Walk-or-Wait (`/Users/phzxu/Downloads/projects/walk-or-wait`)  
+**Project:** Walk-or-Wait (`[local path]`)  
 **Audit Date:** 2027-01-02 (UTC)  
 **Scope:** Forensic audit of legacy 2019 `.env` vs. current TypeScript `.dev.vars` / Cloudflare Worker secret configuration, safe in-memory validity verification of Google Maps keys, live verification of keyless TTC transit feeds, and copy-pasteable user cleanup & deployment steps.
 
@@ -26,9 +26,9 @@
 
 | Commit | Date | Author | Commit Message |
 |---|---|---|---|
-| `3fac853` | `2019-06-28 21:24:42 -0400` | `SharonC <sharon.s.c.chien@gmail.com>` | `"won't be too different from last commit on git as an .env file is updated and it is git ignored"` |
-| `32c7a1d` | `2019-07-07 21:56:18 -0400` | `Holly <snowflake@Hollys-MacBook-Pro.local>` | `"some linting, front end changes and algorithm"` |
-| `d76ef50` | `2019-07-09 19:25:12 -0400` | `SharonC <sharon.s.c.chien@gmail.com>` | `"add jawdb url to .env"` |
+| `3fac853` | `2019-06-28 21:24:42 -0400` | `SharonC <[redacted email]>` | `"won't be too different from last commit on git as an .env file is updated and it is git ignored"` |
+| `32c7a1d` | `2019-07-07 21:56:18 -0400` | `Holly <[redacted email]>` | `"some linting, front end changes and algorithm"` |
+| `d76ef50` | `2019-07-09 19:25:12 -0400` | `SharonC <[redacted email]>` | `"add jawdb url to .env"` |
 
 **Root cause in 2019:** `client/.gitignore` ignored `.env`, but root `.gitignore` only listed `node_modules`, so root `.env` was mistakenly tracked and pushed to `walk-wait/WalkWaitApp`.
 
@@ -50,7 +50,7 @@
 | **`wrangler.jsonc`** *(Worker config)* | Yes (safe config) | `ENVIRONMENT` (`"production"` / `"preview"`), `WALK_OR_WAIT_DEMO_MODE` (`"false"` prod / `"true"` preview) | Zero secrets in config; preview defaults safely to Demo Mode. |
 | **`src/worker/env.ts`** (`WorkerEnv`) | Yes (code) | `ASSETS`, `ENVIRONMENT`, `GOOGLE_MAPS_API_KEY`, `TYPESAFE_API_KEY`, `WALK_OR_WAIT_DEMO_MODE`, `RATE_LIMIT_MAX_PER_MIN` | Server-side bindings only; never exposed to `src/web/`. |
 | **`.github/workflows/pr-quality-gate.yml`** | Yes (CI) | `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Scoped strictly to same-repo PR previews (blocked on fork PRs). |
-| **`.github/workflows/live-canary-eval.yml`** | Yes (CI) | `CANARY_AUTH_TOKEN` (optional), `STAGING_BASE_URL` (env var) | Scheduled weekday canary only (no PR triggers). |
+| **`.github/workflows/live-canary-eval.yml`** | Yes (CI) | `STAGING_BASE_URL` (env var) | Scheduled weekday canary only (no PR triggers). |
 | **Cloudflare Remote Worker (`wrangler`)** | Remote | **Not inspectable from this session** | `CI=1 bunx wrangler whoami` returned `Not logged in` (expired OAuth token; `CLOUDFLARE_API_TOKEN` unset). |
 
 ### 1.3 Service-by-Service Clarity: Which Key Powers What?
@@ -59,7 +59,7 @@
 |---|---|---|---|
 | **TTC Real-Time Alerts & Subway Trips** (`gtfsrt.ttc.ca`) | **NO (Keyless Open Data)** | *None* | **Live & Verified** (`fetchTtcAlerts()` + `/trips/subway` returning real data) |
 | **TTC Surface GTFS-RT** (`bustime.ttc.ca/gtfsrt/*`) | **NO (Keyless Open Data)** | *None* | **Live & Verified** (deferred to Phase 2 Cron/Paid Worker due to 10 ms Free CPU cap) |
-| **YRT / VIVA GTFS-RT** (`rtu.york.ca`) | **NO (Keyless Open Data)** | *None* | Planned Phase 2 |
+| **YRT / VIVA GTFS-RT** (`rtu.york.ca`) | **NO (Keyless Open Data)** | *None* | Live & Verified (keyless alerts shipped in PR #2) |
 | **Google Maps Routes v2 + Places API (New)** | **YES** | `GOOGLE_MAPS_API_KEY` | **Active in local `.dev.vars`** (`HTTP 200`); must still be pushed to Cloudflare Worker secrets |
 | **TypeSafe Jev (Optional TTC alert scoring)** | **Optional** | `TYPESAFE_API_KEY` | Present in local `.dev.vars` (`src/worker/providers/jev.ts`); degrades cleanly to deterministic rules when unset |
 | **GO Transit / Metrolinx** (`api.openmetrolinx.com`) | **YES (Free Access Key)** | *(Phase 2 — not yet added)* | Planned Phase 2 (register free key when implementing direct GO adapter) |
@@ -95,7 +95,7 @@ Executed directly against official TTC public endpoints with **zero API key**:
 
 ### 2.3 Secret Isolation Proof in the New TypeScript Worker (`workerd`)
 
-Ran `bun run test:worker` against real Cloudflare `workerd` (`@cloudflare/vitest-plugin@1.13.2`):
+Ran `bun run test:worker` against real Cloudflare `workerd` (`@cloudflare/[redacted email]`):
 - **Result:** **25/25 passed** (`tests/worker/health.test.ts`: 3 passed; `tests/worker/api.integration.test.ts`: 22 passed).
 - **Verified Secret Guardrails:**
   - `tests/worker/api.integration.test.ts:860` (`redacts ?key=, API keys, and Authorization headers cleanly`): verifies `redactUrl()` and `redactSensitiveText()` strip `?key=`, raw API keys, and `Authorization` headers.
@@ -112,7 +112,7 @@ Ran `bun run test:worker` against real Cloudflare `workerd` (`@cloudflare/vitest
 The local `.env` file is unused by the new TypeScript app, untracked in git, and its Google `API_KEY` is already dead on Google Cloud. Remove it so no stale 2019 `JAWSDB_URL` or dead key sits in the workspace:
 
 ```bash
-cd /Users/phzxu/Downloads/projects/walk-or-wait
+cd [local path]
 rm .env
 git status --short
 ```
@@ -135,13 +135,13 @@ Because `.dev.vars` **already contains a working `GOOGLE_MAPS_API_KEY`** (verifi
      - Set a GCP Billing Budget Alert at `$1` and `$5`.
 2. **Authenticate Wrangler and set production Cloudflare Worker secrets** (never commit `.dev.vars`):
    ```bash
-   cd /Users/phzxu/Downloads/projects/walk-or-wait
+   cd [local path]
    bunx wrangler login
    bunx wrangler whoami
-   bunx wrangler secret put GOOGLE_MAPS_API_KEY
+   bunx wrangler secret put GOOGLE_MAPS_API_KEY --env=""
    # Optional — only if enabling live Jev TTC alert scoring in production:
-   bunx wrangler secret put TYPESAFE_API_KEY
-   bunx wrangler secret list
+   bunx wrangler secret put TYPESAFE_API_KEY --env=""
+   bunx wrangler secret list --env=""
    ```
 3. **Configure GitHub Actions Repository Secrets (for PR Preview CI in `.github/workflows/pr-quality-gate.yml`):**
    - In GitHub Repo -> *Settings -> Secrets and variables -> Actions*: add `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit, Account Settings: Read) and `CLOUDFLARE_ACCOUNT_ID`.
@@ -150,5 +150,5 @@ Because `.dev.vars` **already contains a working `GOOGLE_MAPS_API_KEY`** (verifi
 ### Step C: TTC & Future GTA Agency Keys
 
 - **TTC (`gtfsrt.ttc.ca`, `bustime.ttc.ca`):** **No action needed — zero API key required.** Already working live today.
-- **YRT / VIVA (`rtu.york.ca`, Phase 2):** **Zero API key required** (static GTFS ZIP uses a one-time download form at `https://forms.yrt.ca/YRT-GTFS-Data`).
+- **YRT / VIVA (`rtu.york.ca`, shipped):** **Zero API key required** (static GTFS ZIP uses a one-time download form at `https://forms.yrt.ca/YRT-GTFS-Data`).
 - **GO Transit / Metrolinx (`api.openmetrolinx.com`, Phase 2 only):** When ready for Phase 2 direct GO feeds, register a free Access Key at `https://api.openmetrolinx.com/OpenDataAPI/` and store it exclusively via `.dev.vars` + `bunx wrangler secret put METROLINX_API_KEY` (never in `.env` or source, and always behind a 45–60s server-side coalesced cache).

@@ -281,13 +281,9 @@ test.describe("Walk-or-Wait Simplified UI E2E Flows, Trustworthiness, Accessibil
     await expect(page.getByTestId("trip-summary-bar")).toContainText(/Eaton Centre/i);
     await expect(page.getByTestId("verdict-card")).toBeVisible();
 
-    // Expand edit form, swap Origin & Destination, and submit via compare-submit CTA
+    // Expand edit form and swap: with both places set, swap auto-submits
     await page.getByTestId("edit-trip-btn").click();
     await page.getByTestId("swap-btn").click();
-    await expect(page.getByTestId("origin-input")).toHaveValue(/Eaton Centre/i);
-    await expect(page.getByTestId("destination-input")).toHaveValue(/Union Station/i);
-
-    await page.getByTestId("compare-submit").click();
     await expect(page.getByTestId("trip-summary-bar")).toContainText(/Eaton Centre.*Union/i);
     await expect(page.getByTestId("verdict-card")).toBeVisible();
   });
@@ -422,21 +418,23 @@ test.describe("Walk-or-Wait Simplified UI E2E Flows, Trustworthiness, Accessibil
 
     await page.getByTestId("refresh-trip-btn").click();
     await expect(page.getByTestId("loading-skeleton")).toBeVisible();
-    await expect(page.getByTestId("error-panel")).toBeVisible();
-    await expect(page.getByTestId("error-panel")).toHaveAttribute("role", "alert");
+    // Refresh failure keeps the previous result on screen with a notice
+    await expect(page.getByTestId("verdict-card")).toBeVisible();
+    await expect(page.getByTestId("error-panel")).toHaveCount(0);
+    await expect(page.getByTestId("status-notice")).toContainText(/Refresh failed/i);
 
-    // Verify trip inputs are preserved both in summary bar and when expanding edit form
     await expect(page.getByTestId("trip-summary-bar")).toContainText(/St\. George/i);
     await expect(page.getByTestId("trip-summary-bar")).toContainText(/Bloor-Yonge/i);
     await page.getByTestId("edit-trip-btn").click();
     await expect(page.getByTestId("origin-input")).toHaveValue(/St\. George/i);
     await expect(page.getByTestId("destination-input")).toHaveValue(/Bloor-Yonge/i);
-    await expectZeroSeriousAxeViolations(page, `${testInfo.project.name} error`);
+    await page.getByRole("button", { name: /^done$/i }).click();
+    await expectZeroSeriousAxeViolations(page, `${testInfo.project.name} refresh-failed`);
 
-    // Retry recovers cleanly
-    await page.getByTestId("retry-btn").click();
+    // Refresh recovers cleanly and clears the notice
+    await page.getByTestId("refresh-trip-btn").click();
     await expect(page.getByTestId("verdict-card")).toBeVisible();
-    await expect(page.getByTestId("error-panel")).toHaveCount(0);
+    await expect(page.getByTestId("status-notice")).not.toContainText(/Refresh failed/i);
 
     // 3. Live Google attribution compliance (FR-09) via intercepted live-shape payload
     await page.unroute("**/api/compare");

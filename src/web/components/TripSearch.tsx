@@ -63,6 +63,7 @@ function PlaceCombobox({
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
   const sessionTokenRef = useRef<string>(createSessionToken());
   const abortRef = useRef<AbortController | null>(null);
+  const resolveSeqRef = useRef(0);
   const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -117,6 +118,7 @@ function PlaceCombobox({
   }
 
   async function chooseSuggestion(suggestion: PlaceSuggestion) {
+    const seq = ++resolveSeqRef.current;
     setOpen(false);
     setActiveIndex(-1);
     setSuggestions([]);
@@ -139,6 +141,9 @@ function PlaceCombobox({
     });
     sessionTokenRef.current = createSessionToken();
 
+    if (seq !== resolveSeqRef.current) {
+      return; // a newer pick/text superseded this resolve; never auto-submit stale
+    }
     if (resolved.ok) {
       onSelectPlace(resolved.data.place);
     }
@@ -201,6 +206,7 @@ function PlaceCombobox({
           data-testid={testId}
           onChange={(event) => {
             const nextText = event.target.value;
+            resolveSeqRef.current += 1;
             onTextChange(nextText);
             runAutocomplete(nextText);
           }}
@@ -353,6 +359,9 @@ export function TripSearch({
   onLocationFeedback,
 }: TripSearchProps) {
   const [locating, setLocating] = useState(false);
+  const geoSeqRef = useRef(0);
+  const originTextRef = useRef(origin.text);
+  originTextRef.current = origin.text;
 
   function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -370,11 +379,16 @@ export function TripSearch({
     }
 
     setLocating(true);
+    const geoSeq = ++geoSeqRef.current;
+    const originTextAtRequest = origin.text;
     onLocationFeedback("Finding your location…", false);
 
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setLocating(false);
+        if (geoSeq !== geoSeqRef.current || originTextRef.current !== originTextAtRequest) {
+          return; // user typed/submitted meanwhile; do not overwrite
+        }
         const coords = {
           lat: Number(position.coords.latitude.toFixed(6)),
           lng: Number(position.coords.longitude.toFixed(6)),

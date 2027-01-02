@@ -36,7 +36,9 @@ async function postJson<TRequest, TResponse>(
         Accept: "application/json",
       },
       body: JSON.stringify(payload),
-      ...(signal ? { signal } : {}),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+        : AbortSignal.timeout(20_000),
     });
   } catch (err) {
     if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {

@@ -1,4 +1,5 @@
 import type { FeedFreshness, ModeEstimate, ProviderResult } from "../../shared/types.ts";
+import { feedTimestampIso, plausibleFeedTimestampSec, readTextCapped } from "./feed-utils.ts";
 
 export const TTC_SUBWAY_TEXT_URL = "https://gtfsrt.ttc.ca/trips/subway?format=text";
 export const TTC_SUBWAY_TIMEOUT_MS = 2_200;
@@ -280,7 +281,7 @@ export function selectSubwaySnapshot(
   freshness: FeedFreshness;
   usedLkgFallback: boolean;
 } {
-  const incomingTs = incoming.headerTimestampSec ?? nowSec;
+  const incomingTs = plausibleFeedTimestampSec(incoming.headerTimestampSec, nowSec) ?? nowSec;
   const monotonicTs = previous === null || incomingTs >= previous.headerTimestampSec;
 
   if (incoming.trips.length > 0 && monotonicTs) {
@@ -297,7 +298,7 @@ export function selectSubwaySnapshot(
     const snapshot: CachedSubwaySnapshot = {
       data,
       headerTimestampSec: incomingTs,
-      observedAt: new Date(incomingTs * 1000).toISOString(),
+      observedAt: feedTimestampIso(incomingTs, nowSec),
       fetchedAtSec: nowSec,
     };
     return {
@@ -333,7 +334,7 @@ export function selectSubwaySnapshot(
     };
   }
 
-  const observedAt = new Date(incomingTs * 1000).toISOString();
+  const observedAt = feedTimestampIso(incomingTs, nowSec);
   const emptyData: TtcSubwaySnapshot = {
     activeLines: [],
     tripCount: 0,
@@ -438,7 +439,8 @@ async function performTtcSubwayFetch(
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   let bodyText: string;
   try {
-    bodyText = await response.text();
+    bodyText = (await readTextCapped(response)) ?? "";
+    if (!bodyText) throw new Error("oversized");
   } catch {
     return {
       ok: false,
@@ -529,7 +531,7 @@ export async function fetchTtcSubway(
   }
 
   const pending = performTtcSubwayFetch(url, fetchImpl, nowSec).finally(() => {
-    inFlightTtcSubway.delete(url);
+    if (inFlightTtcSubway.get(url) === pending) inFlightTtcSubway.delete(url);
   });
   inFlightTtcSubway.set(url, pending);
   return pending;

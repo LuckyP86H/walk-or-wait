@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Share2 } from "lucide-react";
 import { shortenPlaceLabel } from "../recent-trips.ts";
 
 interface TripSummaryBarProps {
@@ -7,6 +7,7 @@ interface TripSummaryBarProps {
   isLoading: boolean;
   onEdit: () => void;
   onRefresh: () => void;
+  onShare?: () => void;
 }
 
 export function TripSummaryBar({
@@ -15,6 +16,7 @@ export function TripSummaryBar({
   isLoading,
   onEdit,
   onRefresh,
+  onShare,
 }: TripSummaryBarProps) {
   const shortOrigin = shortenPlaceLabel(originLabel);
   const shortDest = shortenPlaceLabel(destinationLabel);
@@ -56,6 +58,19 @@ export function TripSummaryBar({
         >
           Edit
         </button>
+
+        {onShare ? (
+          <button
+            type="button"
+            onClick={onShare}
+            aria-label="Share trip link"
+            title="Share trip link"
+            data-testid="share-trip-btn"
+            className="wow-btn-quiet inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl"
+          >
+            <Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          </button>
+        ) : null}
 
         <button
           type="button"

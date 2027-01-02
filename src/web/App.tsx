@@ -75,6 +75,8 @@ export function App() {
   });
   const [invalidField, setInvalidField] = useState<"origin" | "destination" | null>(null);
   const [view, setView] = useState<AppViewState>({ status: "idle" });
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
 
   const originInputRef = useRef<HTMLInputElement | null>(null);
   const destinationInputRef = useRef<HTMLInputElement | null>(null);
@@ -94,6 +96,43 @@ export function App() {
     return () => {
       activeAbortRef.current?.abort();
     };
+  }, []);
+
+  // Restore focus to the verdict/error heading when a compare settles, so
+  // keyboard/screen-reader users are not dropped back to <body>.
+  useEffect(() => {
+    if (view.status === "result" || view.status === "degraded") {
+      document.getElementById("verdict-heading")?.focus({ preventScroll: false });
+    } else if (view.status === "error") {
+      document.getElementById("error-heading")?.focus({ preventScroll: false });
+    }
+  }, [view]);
+
+  // Share-link deep link: ?o=label,lat,lng&d=label,lat,lng auto-compares.
+  const shareLinkLoadedRef = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: run once on mount for share-link load
+  useEffect(() => {
+    if (shareLinkLoadedRef.current) return;
+    shareLinkLoadedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const parse = (raw: string | null): PlaceRef | null => {
+      if (!raw) return null;
+      const parts = raw.split(",");
+      if (parts.length < 3) return null;
+      const lng = Number(parts[parts.length - 1]);
+      const lat = Number(parts[parts.length - 2]);
+      const label = parts.slice(0, -2).join(",").trim();
+      if (!label || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+      if (lat < 43.2 || lat > 44.6 || lng < -80.2 || lng > -78.8) return null;
+      return { label, coords: { lat, lng } };
+    };
+    const sharedOrigin = parse(params.get("o"));
+    const sharedDest = parse(params.get("d"));
+    if (sharedOrigin && sharedDest) {
+      setOrigin({ text: sharedOrigin.label, place: sharedOrigin, isGps: false });
+      setDestination({ text: sharedDest.label, place: sharedDest, isGps: false });
+      void executeCompare(sharedOrigin, sharedDest);
+    }
   }, []);
 
   const activeResponse =
@@ -234,9 +273,18 @@ export function App() {
       if (result.aborted) {
         return;
       }
-      setView({ status: "error", error: result.error });
+      const settled = lastSettledResponseRef.current;
+      if (settled) {
+        // Refresh failure must not destroy the result on screen (flaky
+        // subway Wi-Fi): restore it and surface a notice instead.
+        setRefreshFailed(true);
+        setView(settled);
+      } else {
+        setView({ status: "error", error: result.error });
+      }
       return;
     }
+    setRefreshFailed(false);
 
     const response = result.data;
     const receivedAtMs = Date.now();
@@ -392,6 +440,34 @@ export function App() {
     setDestination(origin);
     setInvalidField(null);
     setFeedback({ message: null, isError: false });
+    if (origin.place && destination.place) {
+      void executeCompare(destination.place, origin.place, {
+        originIsGps: destination.isGps,
+        destinationIsGps: origin.isGps,
+      });
+    }
+  }
+
+  async function handleShareTrip() {
+    if (!origin.place || !destination.place) return;
+    if (origin.isGps || destination.isGps) {
+      setShareFeedback("Share link unavailable for current-location trips (privacy).");
+      return;
+    }
+    const encode = (place: PlaceRef) =>
+      `${place.label},${place.coords.lat.toFixed(5)},${place.coords.lng.toFixed(5)}`;
+    const url = `${window.location.origin}${window.location.pathname}?o=${encodeURIComponent(encode(origin.place))}&d=${encodeURIComponent(encode(destination.place))}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: "Walk-or-Wait trip", url });
+        setShareFeedback(null);
+      } else {
+        await navigator.clipboard.writeText(url);
+        setShareFeedback("Trip link copied.");
+      }
+    } catch {
+      setShareFeedback(null);
+    }
   }
 
   function handleOpenEdit() {
@@ -477,14 +553,36 @@ export function App() {
             onOriginSelect={(place) => {
               setOrigin({ text: place.label, place, isGps: false });
               setInvalidField(null);
-              if (!destination.text.trim()) {
+              if (destination.place) {
+                void executeCompare(place, destination.place, {
+                  originIsGps: false,
+                  destinationIsGps: destination.isGps,
+                });
+              } else if (destination.text.trim().length >= 2) {
+                void submitWithFields({ text: place.label, place, isGps: false }, destination);
+              } else {
                 destinationInputRef.current?.focus();
               }
             }}
             onDestinationSelect={handleDestinationSelect}
             onSwap={handleSwap}
             onSubmit={() => void submitWithFields(origin, destination)}
-            onCancelEdit={() => setIsEditing(false)}
+            onCancelEdit={() => {
+              const settled = lastSettledResponseRef.current;
+              if (settled) {
+                setOrigin({
+                  text: settled.response.origin.label,
+                  place: settled.response.origin,
+                  isGps: origin.isGps && settled.response.origin.label === "Current location",
+                });
+                setDestination({
+                  text: settled.response.destination.label,
+                  place: settled.response.destination,
+                  isGps: false,
+                });
+              }
+              setIsEditing(false);
+            }}
             onSelectScenario={handleSelectScenario}
             onSelectRecentTrip={handleSelectRecentTrip}
             onClearRecentTrips={handleClearRecentTrips}
@@ -495,6 +593,12 @@ export function App() {
                 message: "Starting point set to current location.",
                 isError: false,
               });
+              if (destination.place) {
+                void executeCompare(place, destination.place, {
+                  originIsGps: true,
+                  destinationIsGps: destination.isGps,
+                });
+              }
             }}
             onLocationFeedback={(message, isError) => {
               setInvalidField(isError ? "origin" : null);
@@ -510,7 +614,13 @@ export function App() {
               isLoading={view.status === "loading"}
               onEdit={handleOpenEdit}
               onRefresh={handleRefresh}
+              onShare={() => void handleShareTrip()}
             />
+            {shareFeedback ? (
+              <p role="status" className="m-0 px-1 text-sm" style={{ color: "var(--color-ink-2)" }}>
+                {shareFeedback}
+              </p>
+            ) : null}
           </>
         )}
 
@@ -531,7 +641,10 @@ export function App() {
               <>
                 <StatusNotice
                   demoMode={activeResponse.demoMode}
-                  degradedNotices={activeResponse.degradedNotices}
+                  degradedNotices={[
+                    ...(refreshFailed ? ["Refresh failed — showing the previous times."] : []),
+                    ...activeResponse.degradedNotices,
+                  ]}
                   isStale={isResultStale}
                   liveTtcStatus={activeResponse.liveTtcStatus}
                 />

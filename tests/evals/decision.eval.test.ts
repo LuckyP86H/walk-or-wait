@@ -12,6 +12,11 @@ import {
   resolvePlaceRequestSchema,
 } from "../../src/shared/schemas.ts";
 import type { ModeEstimate, TransitAlertSummary, TravelMode } from "../../src/shared/types.ts";
+import {
+  feedTimestampIso,
+  plausibleFeedTimestampSec,
+  readTextCapped,
+} from "../../src/worker/providers/feed-utils.ts";
 import { GOLDEN_SCENARIOS } from "./golden-scenarios.ts";
 
 const NOW = "2026-12-31T13:30:00.000Z";
@@ -431,5 +436,55 @@ describe("Shared Request Schemas, GTA Bounds & Haversine Fallback", () => {
     expect(straight).toBeLessThan(1100);
     expect(fallback.distanceMeters).toBeGreaterThan(straight);
     expect(fallback.minutes).toBeGreaterThanOrEqual(15);
+  });
+});
+
+describe("Improvement-pass calibration disclosures", () => {
+  it("keeps min <= raw <= max for sub-minute estimates", () => {
+    const est = makeCleanLiveEstimate("walk", 0.4);
+    est.freshness = {
+      status: "estimated",
+      source: "haversine_fallback",
+      observedAt: NOW,
+      ageSec: 0,
+    };
+    const score = scoreAndRecommend([est]).scores[0];
+    expect(score?.minMinutes).toBeLessThanOrEqual(0.4);
+    expect(score?.maxMinutes).toBeGreaterThanOrEqual(0.4);
+  });
+
+  it("discloses mixed simulated data and assessed high-probability alerts", () => {
+    const sim = makeCleanLiveEstimate("walk", 10);
+    sim.freshness = {
+      status: "live",
+      source: "demo_fixture",
+      observedAt: NOW,
+      ageSec: 0,
+      degradedReason: "DEMO_MODE",
+    };
+    const mixed = scoreAndRecommend([sim, makeCleanLiveEstimate("drive", 30)]);
+    expect(mixed.dataBasis).toBe("mixed");
+    expect(mixed.limitations.join(" ")).toContain("sample GTA times");
+
+    const assessed = scoreAndRecommend(
+      [makeCleanLiveEstimate("transit", 10), makeCleanLiveEstimate("walk", 30)],
+      undefined,
+      { status: "assessed", probability: 0.9 },
+    );
+    expect(assessed.dataBasis).not.toBe("live");
+    expect(assessed.confidence).not.toBe("clear");
+    expect(assessed.limitations.join(" ")).toContain("very likely");
+  });
+
+  it("rejects poisoned feed timestamps and caps feed bodies", async () => {
+    const nowSec = 1_800_000_000;
+    expect(plausibleFeedTimestampSec(nowSec + 10_000_000, nowSec)).toBeNull();
+    expect(plausibleFeedTimestampSec(9_999_999_999_999, nowSec)).toBeNull();
+    expect(plausibleFeedTimestampSec(nowSec - 30, nowSec)).toBe(nowSec - 30);
+    expect(() => feedTimestampIso(9_999_999_999_999, nowSec)).not.toThrow();
+    const big = new Response("x".repeat(5000));
+    expect(await readTextCapped(big, 1000)).toBeNull();
+    const small = new Response("ok");
+    expect(await readTextCapped(small, 1000)).toBe("ok");
   });
 });

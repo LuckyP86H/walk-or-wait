@@ -12,18 +12,12 @@ interface StatusNoticeProps {
  * Single calm inline disclosure strip.
  * Never stacks separate Demo + Degraded + Stale banners on top of each other.
  */
-export function StatusNotice({
-  demoMode,
-  degradedNotices,
-  isStale,
-  liveTtcStatus,
-}: StatusNoticeProps) {
+export function StatusNotice({ demoMode, degradedNotices, isStale }: StatusNoticeProps) {
   const hasDegraded = degradedNotices.length > 0;
   if (!demoMode && !hasDegraded && !isStale) {
     return null;
   }
 
-  const primaryNotice = degradedNotices[0];
   const isWarning = hasDegraded || isStale;
 
   return (
@@ -76,12 +70,8 @@ export function StatusNotice({
           </span>
         ) : null}
 
-        {hasDegraded && primaryNotice ? (
-          <span data-testid="degraded-banner">{primaryNotice}</span>
-        ) : null}
-
-        {!demoMode && !hasDegraded && !isStale && liveTtcStatus?.note ? (
-          <span>{liveTtcStatus.note}</span>
+        {hasDegraded ? (
+          <span data-testid="degraded-banner">{degradedNotices.join(" ")}</span>
         ) : null}
       </p>
     </div>
@@ -152,7 +142,9 @@ export function ErrorPanel({ error, onRetry, onEditTrip }: ErrorPanelProps) {
       <div className="flex items-start gap-2.5">
         <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
         <div className="min-w-0">
-          <h2 className="m-0 text-base font-bold">Could not load travel times</h2>
+          <h2 id="error-heading" tabIndex={-1} className="m-0 text-base font-bold">
+            Could not load travel times
+          </h2>
           <p className="m-0 mt-1 max-w-[54ch] text-sm leading-snug">{error.message}</p>
         </div>
       </div>
@@ -208,7 +200,7 @@ export function AttributionFooter({ attributions }: AttributionFooterProps) {
                   href={notice.termsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="underline"
+                  className="inline-flex min-h-[44px] items-center underline"
                   style={{ color: "var(--color-ink-2)" }}
                 >
                   Terms
@@ -219,7 +211,7 @@ export function AttributionFooter({ attributions }: AttributionFooterProps) {
                   href={notice.privacyUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="underline"
+                  className="inline-flex min-h-[44px] items-center underline"
                   style={{ color: "var(--color-ink-2)" }}
                 >
                   Privacy

@@ -31,7 +31,7 @@ async function checkTtcAlerts(): Promise<CanaryCheckResult> {
 
   return {
     name: "ttc_alerts",
-    ok: true,
+    ok: result.freshness.status !== "unavailable" && result.freshness.ageSec <= 300,
     latencyMs,
     details: {
       alertsCount: result.data.length,
@@ -68,7 +68,10 @@ async function checkTtcSubway(): Promise<CanaryCheckResult> {
 
   return {
     name: "ttc_subway",
-    ok: true,
+    ok:
+      result.data.tripCount > 0 &&
+      result.freshness.status !== "unavailable" &&
+      result.freshness.ageSec <= 300,
     latencyMs,
     details: {
       activeLines: result.data.activeLines,
@@ -101,7 +104,7 @@ async function checkYrtAlerts(): Promise<CanaryCheckResult> {
 
   return {
     name: "yrt_viva_alerts",
-    ok: true,
+    ok: result.freshness.status !== "unavailable" && result.freshness.ageSec <= 300,
     latencyMs,
     details: {
       alertsCount: result.data.length,
@@ -119,6 +122,7 @@ async function checkDeploymentEndpoint(name: string, url: string): Promise<Canar
     const response = await fetch(url, {
       method: "GET",
       headers: { Accept: "application/json" },
+      redirect: "manual",
       signal: AbortSignal.timeout(ENDPOINT_TIMEOUT_MS),
     });
     const latencyMs = Math.round(performance.now() - startedAt);
@@ -147,14 +151,14 @@ async function checkDeploymentEndpoint(name: string, url: string): Promise<Canar
       },
       ...(okFlag ? {} : { error: "Response JSON did not report ok: true." }),
     };
-  } catch (error) {
+  } catch {
     const latencyMs = Math.round(performance.now() - startedAt);
     return {
       name,
       ok: false,
       latencyMs,
       details: { url: safeUrl },
-      error: error instanceof Error ? error.message : "Network error",
+      error: "Network error reaching deployment endpoint.",
     };
   }
 }
@@ -182,6 +186,14 @@ async function main(): Promise<void> {
       process.exit(1);
     }
 
+    if (
+      base.protocol !== "https:" &&
+      base.hostname !== "127.0.0.1" &&
+      base.hostname !== "localhost"
+    ) {
+      console.error(JSON.stringify({ ok: false, error: "CANARY_BASE_URL must be https." }));
+      process.exit(1);
+    }
     const originPath = base.toString().replace(/\/+$/, "");
     const deploymentChecks = await Promise.all([
       checkDeploymentEndpoint("deployment_health", `${originPath}/api/health`),

@@ -136,6 +136,7 @@ export function VerdictCard({ recommendation, generatedAt, demoMode }: VerdictCa
 
       <h2
         id="verdict-heading"
+        tabIndex={-1}
         className="m-0 text-xl font-bold leading-snug tracking-tight tabular-nums sm:text-2xl"
         style={{
           color: isDegraded && !isSimulated ? "var(--color-warn-ink)" : "var(--color-ink)",
