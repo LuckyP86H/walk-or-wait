@@ -393,6 +393,23 @@ describe("Shared Request Schemas, GTA Bounds & Haversine Fallback", () => {
     }
   });
 
+  it("rejects departure times far outside the planning window", () => {
+    const base = {
+      origin: { label: "Union Station", coords: { lat: 43.6453, lng: -79.3806 } },
+      destination: { label: "Eaton Centre", coords: { lat: 43.6544, lng: -79.3807 } },
+    };
+    expect(
+      compareRequestSchema.safeParse({ ...base, departureTime: "2999-01-01T00:00:00.000Z" })
+        .success,
+    ).toBe(false);
+    expect(
+      compareRequestSchema.safeParse({
+        ...base,
+        departureTime: new Date(Date.now() + 3_600_000).toISOString(),
+      }).success,
+    ).toBe(true);
+  });
+
   it("validates autocomplete and place resolution schemas strictly", () => {
     expect(autocompleteRequestSchema.safeParse({ query: "U" }).success).toBe(false);
     expect(autocompleteRequestSchema.safeParse({ query: "Union" }).success).toBe(true);

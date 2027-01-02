@@ -42,7 +42,7 @@ export default defineConfig({
     ? {}
     : {
         webServer: {
-          command: `bun run build:web && bunx wrangler dev --port ${localPort} --ip 127.0.0.1 --var WALK_OR_WAIT_DEMO_MODE:true`,
+          command: `bun run build:web && bunx wrangler dev --env preview --port ${localPort} --ip 127.0.0.1 --var WALK_OR_WAIT_DEMO_MODE:true`,
           url: `${baseURL}/api/health`,
           reuseExistingServer: false,
           timeout: 120_000,

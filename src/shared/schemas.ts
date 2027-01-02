@@ -97,6 +97,14 @@ export const compareRequestSchema = z
       path: ["destination"],
       message: "Origin and destination must be different locations.",
     },
+  )
+  .refine(
+    (req) => {
+      if (!req.departureTime) return true;
+      const delta = Date.parse(req.departureTime) - Date.now();
+      return delta >= -3_600_000 && delta <= 7 * 24 * 3_600_000;
+    },
+    { path: ["departureTime"], message: "Departure time must be within the next 7 days." },
   );
 
 export const autocompleteRequestSchema = z.object({

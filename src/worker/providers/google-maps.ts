@@ -247,6 +247,7 @@ async function fetchJsonSafely<T>(
   try {
     response = await fetchImpl(url, {
       ...init,
+      redirect: "manual",
       signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
@@ -415,9 +416,8 @@ export async function fetchGooglePlaceDetails(
 }
 
 function toWaypoint(place: PlaceRef): Record<string, unknown> {
-  if (place.placeId && !place.placeId.startsWith("demo-")) {
-    return { placeId: place.placeId };
-  }
+  // Coordinates are GTA-validated; a caller-supplied placeId is not bound to
+  // them, so never let it redirect routing outside the service area.
   return {
     location: {
       latLng: {
@@ -732,9 +732,11 @@ export async function fetchGoogleRouteEstimate(
   const estimate: ModeEstimate = {
     mode: "transit",
     status: "available",
-    doorToDoorMinutes: Number.isFinite(elapsed)
-      ? Math.max(doorToDoorMinutes, Math.round(elapsed))
-      : doorToDoorMinutes,
+    doorToDoorMinutes: Math.max(
+      doorToDoorMinutes,
+      Number.isFinite(elapsed) ? Math.round(elapsed) : 0,
+      legs.reduce((sum, leg) => sum + leg.durationMinutes, 0),
+    ),
     distanceMeters,
     freshness: {
       status: "live",

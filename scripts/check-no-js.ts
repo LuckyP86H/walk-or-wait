@@ -2,7 +2,15 @@ import { readdirSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 const DISALLOWED_EXTENSIONS = new Set([".js", ".jsx", ".mjs", ".cjs"]);
-const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".wrangler"]);
+const IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  ".wrangler",
+  "playwright-report",
+  "test-results",
+  "coverage",
+]);
 
 function findDisallowedFiles(dir: string, root: string): string[] {
   const violations: string[] = [];

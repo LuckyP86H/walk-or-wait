@@ -692,6 +692,7 @@ async function performYrtAlertsFetch(
     response = await fetchImpl(url, {
       method: "GET",
       headers: { Accept: "application/x-google-protobuf, application/octet-stream" },
+      redirect: "manual",
       signal: AbortSignal.timeout(YRT_ALERTS_TIMEOUT_MS),
     });
   } catch (error) {

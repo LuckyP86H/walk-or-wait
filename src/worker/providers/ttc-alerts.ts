@@ -374,6 +374,7 @@ async function performTtcAlertsFetch(
     response = await fetchImpl(url, {
       method: "GET",
       headers: { Accept: "text/plain" },
+      redirect: "manual",
       signal: AbortSignal.timeout(TTC_ALERTS_TIMEOUT_MS),
     });
   } catch (error) {

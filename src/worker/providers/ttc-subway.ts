@@ -388,6 +388,7 @@ async function performTtcSubwayFetch(
     response = await fetchImpl(url, {
       method: "GET",
       headers: { Accept: "text/plain" },
+      redirect: "manual",
       signal: AbortSignal.timeout(TTC_SUBWAY_TIMEOUT_MS),
     });
   } catch (error) {
